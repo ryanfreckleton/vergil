@@ -1,0 +1,119 @@
+# vergil
+
+Drive a running Neovim from agents and shell. A small set of stateless
+primitives so an LLM (or you) can open files, jump to a position,
+highlight a range, show a floating annotation, or echo a message —
+basically, "show the user this code."
+
+Named after Dante's guide through the inferno. Output is shaped per the
+[AXI](https://axi.md) (Agent eXperience Interface) approach so calls from
+agents stay token-cheap and self-disclosing.
+
+## How it works
+
+`vergil` connects to a running Neovim instance over its msgpack-RPC socket
+(via `pynvim`). Start Neovim with a known socket so vergil can find it:
+
+```bash
+nvim --listen /tmp/nvim.sock
+# or set in your shell: export NVIM_LISTEN_ADDRESS=/tmp/nvim.sock
+```
+
+Inside a `:terminal` buffer Neovim already exports `$NVIM`, so vergil
+auto-discovers it. Otherwise vergil falls back to scanning
+`/run/user/$UID/nvim.*.0` and `/tmp/nvim*.sock`.
+
+There is no persistent state on disk and no long-running process. Most
+commands are a single primitive RPC call; `vergil tour` stages state
+inside Neovim itself (a quickfix list, extmarks, one augroup), all of
+which `vergil clear` removes.
+
+## Installation
+
+```bash
+make install TOOL=vergil
+```
+
+## Usage
+
+Run `vergil --help` for the command list and `vergil <cmd> --help` for
+flags. Output is self-documenting — every TOON block carries its own
+schema header and every command ends with a `hint:` line suggesting
+plausible next commands, so the CLI is its own reference.
+
+Common flags on every command: `--socket PATH`, `--json`, `--full`,
+`-q/--quiet`.
+
+### Guided tours
+
+`vergil tour` reads stops as JSON Lines on stdin and stages a whole
+guided walkthrough in one shot — line highlights, commentary pinned
+above each stop as virtual lines, and a quickfix list to step through:
+
+```bash
+vergil tour --title "auth refactor" <<'EOF'
+{"file": "src/auth.py", "line": 12, "end": 18, "type": "new", "text": "Token check moved here.\nNote the early return."}
+{"file": "src/routes.py", "line": 40, "type": "refactor", "text": "Callers now pass the session explicitly."}
+EOF
+```
+
+Each stop needs `file` and `line`; `end` (defaults to `line`) extends the
+highlight range and `text` is the commentary (re-wrapped to 72 rendered
+columns, so write it as prose). An optional `type` color-codes the stop:
+`new` (new functionality, green), `refactor` (refactored existing
+functionality, accent), or `bug` (red); leave it off for any other
+change. Each comment's gutter bar takes the same color. Walk the stops
+with `]q` /
+`[q` or `<CR>` in the quickfix window — as the cursor enters a stop, its
+first comment line is echoed (`tour [2/2]: ...`). Staging never moves
+your cursor or steals focus; `vergil clear` ends the tour.
+
+Be judicious with highlight ranges: highlight only what the comment is
+about — a new function's name, a changed condition, a few key lines —
+never whole functions or files. The quickfix entry already carries the
+location, and `text` is the place for explanation; a wide highlight
+buries the point it was meant to make.
+
+Highlight groups (all background-only bands by default, so syntax colors
+stay intact underneath): untyped stops use `VergilTourStop` (linked to
+`DiffAdd`), typed stops use `VergilTourNew` (`DiffAdd`),
+`VergilTourRefactor` (`DiffText`), and `VergilTourBug` (`DiffDelete`),
+and commentary uses `VergilTourComment` (`Comment`). All links are
+defined with `default = true`, so your colorscheme or a `:highlight`
+command overrides them, and `-g GROUP` swaps the untyped group for a
+single tour.
+
+## AXI design notes
+
+Vergil follows the [AXI](https://axi.md) design principles for agent-facing
+CLIs:
+
+- **TOON-ish output by default.** Compact `key: value` blocks and
+  `name[N]{schema}:` tables instead of JSON. Measured ~25% shorter than
+  `--json` on the same payload, which directly cuts agent token cost.
+- **Pre-computed aggregates.** `vergil where` and `vergil snapshot`
+  return socket, layout, focus, and diagnostics in a single round trip —
+  no follow-up `eval` needed.
+- **Ambient layout context.** Every state-affecting command appends a
+  compact `windows[N]{...}` table showing all splits, their positions,
+  sizes, focus marker, and cursor — so agents always see *where* their
+  changes landed without an extra `snapshot` call.
+- **Combined operations.** `point` is `goto`+float; `highlight -m` is
+  `highlight`+float. One call, one round trip.
+- **Single staged round trip.** `vergil tour` validates every stop in
+  Python first (atomic: a bad stop stages nothing), then installs all
+  highlights, virtual-line comments, quickfix entries, and the announcer
+  autocmds in one `exec_lua` call.
+- **Content-first confirmations.** Every state-changing command finishes
+  by printing the resulting layout. Agents can see whether the action
+  landed correctly without a follow-up query.
+- **Contextual disclosure.** Each command appends a `hint:` line listing
+  plausible next commands.
+- **Truncation with size hint + escape hatch.** Long messages are cut to
+  120 chars in default output and tagged with `(+N chars; --full)`.
+- **Structured errors with clean exit codes.** All error paths write
+  `error: <reason>` to stderr and exit non-zero. Codes: `0` success,
+  `2` configuration/IO error (no nvim, missing file, bad input).
+
+Pass `--json` on any command to opt into a stable JSON envelope when you
+need machine parsing.
