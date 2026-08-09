@@ -6,11 +6,11 @@ allowed-tools: Bash, Read
 
 # Guided code tours in Neovim with `vergil`
 
-`vergil` drives a **running** Neovim over its msgpack-RPC socket so you can show
-the user code: open files, jump to positions, highlight ranges, and stage whole
-color-coded walkthroughs. It is stateless — each call connects, acts, and exits;
-the only persistent state lives inside nvim (a tour's quickfix list, extmarks,
-and one augroup), all removed by `vergil clear`.
+`vergil` drives a running Neovim over its msgpack-RPC socket. Use it to show
+the user code: open files, jump to positions, highlight ranges, and stage
+color-coded walkthroughs. Each call connects, acts, and exits. The only
+persistent state lives inside nvim: a tour's quickfix list, extmarks, and one
+augroup. `vergil clear` removes all of it.
 
 ## Connect to an nvim
 
@@ -32,11 +32,11 @@ When `$NVIM` / `$NVIM_LISTEN_ADDRESS` is set (e.g. inside a `:terminal`),
 
 ## Prefer `vergil tour` for walkthroughs
 
-`vergil tour` stages an entire guided tour in ONE call from JSON-Lines on stdin:
-color-coded line highlights (background-only bands, so the user's syntax colors
-show through), commentary pinned as virtual lines above each stop, and a
-quickfix list to step through. This is the right tool for "give me a guided
-tour" — reach for it before the one-off primitives below.
+`vergil tour` stages an entire guided tour in one call from JSON Lines on
+stdin. It sets color-coded line highlights, pins commentary as virtual lines
+above each stop, and builds a quickfix list to step through. Highlights are
+background-only bands, so the user's syntax colors show through. Use this
+command for guided tours before the one-off primitives below.
 
 ```bash
 vergil --socket "$SOCK" tour --title "auth refactor" <<'EOF'
@@ -58,9 +58,9 @@ The user walks stops with `]q` / `[q` or `<CR>` in the quickfix window; the firs
 comment line of each stop is echoed as they land on it (`tour [2/3]: ...`).
 Staging never moves the cursor or steals focus. `vergil clear` ends the tour.
 
-**Keep highlight ranges tight** — a changed condition, a new function's name, a
-few key lines. A wide highlight buries the point, and the quickfix entry already
-carries the location; `text` is where the explanation goes.
+Keep highlight ranges tight: a changed condition, a new function's name, a
+few key lines. A wide highlight buries the point. The quickfix entry already
+carries the location; put the explanation in `text`.
 
 ## One-off primitives (ad hoc pointing)
 
@@ -75,10 +75,11 @@ vergil --socket "$SOCK" message "text"                       # echo in the comma
 vergil --socket "$SOCK" clear                                # remove all vergil state
 ```
 
-Floating messages (`-m`) render on a **single line** and truncate at roughly one
-editor width — fine for a short phrase, but for anything longer use `vergil tour`,
-whose virtual-line commentary wraps as prose. `point`/`highlight` floats accept
-`--transient` (dismiss on cursor/mode change) and `--ttl N` (dismiss after N s).
+Floating messages (`-m`) render on a single line and truncate at roughly one
+editor width. They fit a short phrase. For anything longer, use `vergil tour`;
+its virtual-line commentary wraps as prose. `point`/`highlight` floats accept
+`--transient` (dismiss on cursor or mode change) and `--ttl N` (dismiss after
+N seconds).
 
 ## Inspect state
 
@@ -89,11 +90,11 @@ vergil --socket "$SOCK" snapshot    # tabs, windows, buffers, cursor, diagnostic
 
 ## Notes
 
-- Output is compact TOON; add `--json` for machine parsing, `--full` to disable
-  truncation. Every command ends with a `hint:` line of plausible next steps, and
-  state-changing commands append a `windows[...]` table showing where the action
-  landed.
-- If you drive from a `:terminal` inside the *same* nvim, `open` edits the focused
-  window — scan the ambient `windows[...]` table for your own `term:` row and
-  switch focus first (`vergil eval 'execute("wincmd w")'`). Driving from a
-  separate shell (the common case) needs no such care.
+- Output is compact TOON. Add `--json` for machine parsing and `--full` to
+  disable truncation. Every command ends with a `hint:` line of plausible
+  next steps. State-changing commands append a `windows[...]` table that
+  shows where the action landed.
+- If you drive from a `:terminal` inside the same nvim, `open` edits the
+  focused window. Scan the `windows[...]` table for your own `term:` row and
+  switch focus first (`vergil eval 'execute("wincmd w")'`). A separate shell
+  (the common case) needs no such care.
