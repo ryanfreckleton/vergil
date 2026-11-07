@@ -1,22 +1,9 @@
 """Tests for vergil CLI argument parsing and pure helpers."""
 
-import os
-
 import pytest
 
 from vergil import client
-from vergil.cli import _build_window_rows, _capture_state, parse_args
-
-
-class _FakeNvim:
-    def __init__(self, value):
-        self._value = value
-
-    def eval(self, _expr):
-        return self._value
-
-    def exec_lua(self, _src, *_args):
-        return self._value
+from vergil.cli import _state_from_report, _window_rows, parse_args
 
 
 def test_no_args_errors():
@@ -34,7 +21,7 @@ def test_open_defaults():
 
 
 def test_open_with_position():
-    args = parse_args(["open", "foo.py", "-l", "42", "-c", "5", "--socket", "/tmp/n.sock"])
+    args = parse_args(["--socket", "/tmp/n.sock", "open", "foo.py", "-l", "42", "-c", "5"])
     assert args.line == 42
     assert args.col == 5
     assert args.socket == "/tmp/n.sock"
@@ -60,9 +47,7 @@ def test_point_transient_and_ttl_flags():
 
 
 def test_highlight_transient_and_ttl_flags():
-    args = parse_args(
-        ["highlight", "foo.py", "1", "5", "-m", "x", "--transient", "--ttl", "0.5"]
-    )
+    args = parse_args(["highlight", "foo.py", "1", "5", "-m", "x", "--transient", "--ttl", "0.5"])
     assert args.transient is True
     assert args.ttl == 0.5
 
@@ -83,17 +68,9 @@ def test_scratch_with_options():
     assert args.horizontal is True
 
 
-def test_qf_default():
-    args = parse_args(["qf"])
-    assert args.cmd == "qf"
-    assert args.title == "vergil"
-    assert args.append is False
-
-
-def test_qf_append_and_title():
-    args = parse_args(["qf", "-a", "--title", "TODOs"])
-    assert args.append is True
-    assert args.title == "TODOs"
+def test_qf_command_removed():
+    with pytest.raises(SystemExit):
+        parse_args(["qf"])
 
 
 def test_tour_defaults():
@@ -104,7 +81,7 @@ def test_tour_defaults():
 
 
 def test_tour_flags():
-    args = parse_args(["tour", "--title", "auth refactor", "-g", "DiffAdd", "--json"])
+    args = parse_args(["--json", "tour", "--title", "auth refactor", "-g", "DiffAdd"])
     assert args.title == "auth refactor"
     assert args.group == "DiffAdd"
     assert args.as_json is True
@@ -124,25 +101,24 @@ def test_message_levels():
         parse_args(["message", "hi", "-l", "bogus"])
 
 
-def test_status_and_where_take_common_flags():
-    args = parse_args(["status", "--json", "--quiet"])
+def test_common_flags_before_subcommand():
+    args = parse_args(["--json", "--quiet", "status"])
     assert args.cmd == "status"
     assert args.as_json is True
     assert args.quiet is True
-    args = parse_args(["where", "--full"])
+    args = parse_args(["--full", "where"])
     assert args.cmd == "where"
     assert args.full is True
-
-
-def test_common_flags_accepted_before_subcommand():
-    """`vergil --json where` should work the same as `vergil where --json`."""
-    args = parse_args(["--json", "where"])
-    assert args.cmd == "where"
-    assert args.as_json is True
     args = parse_args(["--quiet", "--socket", "/tmp/n.sock", "open", "foo.py"])
     assert args.cmd == "open"
     assert args.quiet is True
     assert args.socket == "/tmp/n.sock"
+
+
+def test_common_flags_rejected_after_subcommand():
+    """Common flags belong before the subcommand only."""
+    with pytest.raises(SystemExit):
+        parse_args(["where", "--json"])
 
 
 def test_common_flag_defaults_when_unset():
@@ -153,30 +129,19 @@ def test_common_flag_defaults_when_unset():
     assert args.socket is None
 
 
-def test_capture_state_named_buffer():
-    state = _capture_state(_FakeNvim(["/tmp/foo.py", 12, 5, 0]), target=1)
+def test_state_from_report_named_buffer():
+    state = _state_from_report({"buffer": "/tmp/foo.py", "line": 12, "col": 5, "highlights": 0})
     assert state["buffer"].endswith("foo.py")
     assert state["position"] == "12:5"
     assert state["highlights"] == 0
 
 
-def test_capture_state_unnamed_buffer_renders_none():
-    """Empty buf_path (e.g. fresh `:split`) must render as `(none)`, not be dropped."""
-    state = _capture_state(_FakeNvim(["", 1, 1, 0]), target=1)
+def test_state_from_report_unnamed_buffer_renders_none():
+    """Empty buffer name (e.g. fresh `:split`) must render as `(none)`, not be dropped."""
+    state = _state_from_report({"buffer": "", "line": 1, "col": 1, "highlights": 0})
     assert state["buffer"] == "(none)"
     assert state["position"] == "(none)"
     assert state["highlights"] == 0
-
-
-def test_common_flag_at_either_position_doesnt_clobber():
-    """A top-level flag must not be reset by the subparser's default."""
-    args = parse_args(["--json", "where"])
-    assert args.as_json is True
-    args = parse_args(["where", "--json"])
-    assert args.as_json is True
-    args = parse_args(["--json", "highlight", "foo.py", "1", "5", "--quiet"])
-    assert args.as_json is True
-    assert args.quiet is True
 
 
 def test_highlight_with_message():
@@ -203,6 +168,11 @@ def test_parse_location_trailing_colon():
     """`foo.py:` should be tolerated as just the file."""
     loc = client.parse_location("foo.py:")
     assert loc == client.Location("foo.py", 1, 1)
+
+
+def test_resolve_file_missing_names_path():
+    with pytest.raises(FileNotFoundError, match="file not found: /nope/missing.py"):
+        client.resolve_file("/nope/missing.py")
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +291,7 @@ def test_wrap_text_empty_text_unchanged():
 
 
 def test_snapshot_takes_common_flags():
-    args = parse_args(["snapshot", "--json"])
+    args = parse_args(["--json", "snapshot"])
     assert args.cmd == "snapshot"
     assert args.as_json is True
 
@@ -344,14 +314,27 @@ def test_get_buffer_missing_args():
         parse_args(["get-buffer", "10"])
 
 
-def test_bootstrap_lua_packaged():
-    """The Lua resource must ship with the package and be loadable."""
-    text = client._bootstrap_lua()
+def test_runtime_lua_packaged():
+    """The Lua resource must ship with the package and define every entry point."""
+    text = client._runtime_lua()
     assert "_G.vergil" in text
-    assert "function _G.vergil.snapshot" in text
-    assert "function _G.vergil.get_buffer" in text
-    assert "function _G.vergil.tour" in text
-    assert "function _G.vergil.tour_clear" in text
+    for fn in (
+        "target",
+        "snapshot",
+        "report",
+        "get_buffer",
+        "open",
+        "highlight",
+        "scratch",
+        "jump_link",
+        "float",
+        "close_floats",
+        "tour",
+        "fit_message",
+        "message",
+        "clear",
+    ):
+        assert f"function M.{fn}(" in text, fn
 
 
 def test_find_socket_explicit():
@@ -369,162 +352,33 @@ def test_find_socket_env_listen_address(monkeypatch):
     assert client.find_socket() == "/listen/addr"
 
 
-def test_terminal_pid_from_bufname_normalized_form():
-    """nvim's normalized term:/CWD/PID:/CMD form (what we see in snapshots)."""
-    name = "term:/~/src/workshop/575330:/home/ryan/.local/bin/claude"
-    assert client._terminal_pid_from_bufname(name) == 575330
-
-
-def test_terminal_pid_from_bufname_raw_form():
-    """nvim's raw term://CWD//PID:CMD form."""
-    name = "term:///home/u//12345:/bin/zsh"
-    assert client._terminal_pid_from_bufname(name) == 12345
-
-
-def test_terminal_pid_from_bufname_non_terminal():
-    assert client._terminal_pid_from_bufname("/home/u/src/foo.py") is None
-
-
-def test_terminal_pid_from_bufname_no_pid():
-    assert client._terminal_pid_from_bufname("term:/some/path") is None
-
-
-def test_ancestor_pids_includes_self_and_parent():
-    pids = client._ancestor_pids()
-    assert os.getpid() in pids
-    assert os.getppid() in pids
-
-
 # ---------------------------------------------------------------------------
 # --win override flag
 # ---------------------------------------------------------------------------
 
 
-def test_open_win_default_is_none():
-    args = parse_args(["open", "foo.py"])
-    assert args.win is None
-
-
-def test_open_win_override():
-    args = parse_args(["open", "foo.py", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_split_win_override():
-    args = parse_args(["split", "foo.py", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_scratch_win_override():
-    args = parse_args(["scratch", "hi", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_goto_win_override():
-    args = parse_args(["goto", "foo.py:5", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_point_win_override():
-    args = parse_args(["point", "foo.py:5", "-m", "x", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_highlight_win_override():
-    args = parse_args(["highlight", "foo.py", "1", "5", "--win", "1001"])
-    assert args.win == 1001
-
-
-def test_resolve_target_honors_override():
-    """An explicit override should bypass the heuristic entirely."""
-    assert client._resolve_target(_FakeNvim(None), override=42) == 42
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["open", "foo.py"],
+        ["split", "foo.py"],
+        ["scratch", "hi"],
+        ["goto", "foo.py:5"],
+        ["point", "foo.py:5", "-m", "x"],
+        ["highlight", "foo.py", "1", "5"],
+    ],
+)
+def test_win_override(argv):
+    assert parse_args(argv).win is None
+    assert parse_args([*argv, "--win", "1001"]).win == 1001
 
 
 # ---------------------------------------------------------------------------
-# _annotate_caller / windows-table role column
+# windows table
 # ---------------------------------------------------------------------------
 
 
-def _state_with(*windows: dict, tab_current: bool = True) -> dict:
-    return {
-        "tabs": [
-            {
-                "tabnr": 1,
-                "is_current": tab_current,
-                "windows": list(windows),
-            }
-        ]
-    }
-
-
-def test_annotate_caller_marks_terminal_with_ancestor_pid(monkeypatch):
-    monkeypatch.setattr(client, "_ancestor_pids", lambda: {99999})
-    state = _state_with(
-        {"winid": 1000, "bufname": "foo.py"},
-        {"winid": 1001, "bufname": "term:/cwd/99999:/bin/zsh"},
-    )
-    client._annotate_caller(state)
-    wins = state["tabs"][0]["windows"]
-    assert wins[0]["is_caller"] is False
-    assert wins[1]["is_caller"] is True
-
-
-def test_annotate_caller_sets_auto_target_when_caller_present(monkeypatch):
-    """First non-caller window in the current tab gets is_auto_target."""
-    monkeypatch.setattr(client, "_ancestor_pids", lambda: {99999})
-    state = _state_with(
-        {"winid": 1000, "bufname": "foo.py"},
-        {"winid": 1001, "bufname": "bar.py"},
-        {"winid": 1002, "bufname": "term:/cwd/99999:/bin/zsh"},
-    )
-    client._annotate_caller(state)
-    wins = state["tabs"][0]["windows"]
-    assert wins[0].get("is_auto_target") is True
-    assert "is_auto_target" not in wins[1]
-    assert "is_auto_target" not in wins[2]
-
-
-def test_annotate_caller_skips_auto_target_without_caller(monkeypatch):
-    """No caller -> no `auto` advertisement; default is just `current window`."""
-    monkeypatch.setattr(client, "_ancestor_pids", lambda: {99999})
-    state = _state_with(
-        {"winid": 1000, "bufname": "foo.py"},
-        {"winid": 1001, "bufname": "bar.py"},
-    )
-    client._annotate_caller(state)
-    for w in state["tabs"][0]["windows"]:
-        assert "is_auto_target" not in w
-
-
-def test_annotate_caller_only_marks_auto_in_current_tab(monkeypatch):
-    """Auto-target is a current-tab concept; other tabs shouldn't be flagged."""
-    monkeypatch.setattr(client, "_ancestor_pids", lambda: {99999})
-    state = {
-        "tabs": [
-            {
-                "tabnr": 1,
-                "is_current": False,
-                "windows": [
-                    {"winid": 1000, "bufname": "foo.py"},
-                    {"winid": 1001, "bufname": "term:/cwd/99999:/bin/zsh"},
-                ],
-            },
-            {
-                "tabnr": 2,
-                "is_current": True,
-                "windows": [
-                    {"winid": 2000, "bufname": "baz.py"},
-                    {"winid": 2001, "bufname": "term:/cwd/99999:/bin/zsh"},
-                ],
-            },
-        ]
-    }
-    client._annotate_caller(state)
-    assert "is_auto_target" not in state["tabs"][0]["windows"][0]
-    assert state["tabs"][1]["windows"][0]["is_auto_target"] is True
-
-
-def test_build_window_rows_emits_role_column():
+def test_window_rows_flatten_tabs_and_mark_current():
     state = {
         "tabs": [
             {
@@ -543,8 +397,7 @@ def test_build_window_rows_emits_role_column():
                         "cursor_line": 1,
                         "cursor_col": 1,
                         "diagnostics": 0,
-                        "is_current": True,
-                        "is_auto_target": True,
+                        "is_current": False,
                     },
                     {
                         "winid": 1001,
@@ -558,15 +411,15 @@ def test_build_window_rows_emits_role_column():
                         "cursor_line": 1,
                         "cursor_col": 1,
                         "diagnostics": 0,
-                        "is_caller": True,
+                        "is_current": True,
                     },
                 ],
             }
         ]
     }
-    rows, current_idx = _build_window_rows(state)
-    assert current_idx == 0
-    assert rows[0]["role"] == "auto"
-    assert rows[0]["win"] == 1000
-    assert rows[1]["role"] == "caller"
-    assert rows[1]["win"] == 1001
+    rows, current_idx = _window_rows(state)
+    assert current_idx == 1
+    assert [r["win"] for r in rows] == [1000, 1001]
+    assert rows[0]["wxh"] == "80x40"
+    assert rows[1]["pos"] == "0:80"
+    assert "role" not in rows[0]

@@ -17,7 +17,7 @@ from vergil.cli import main
 def _run_tour(monkeypatch, sock, stops, *extra):
     raw = "\n".join(json.dumps(s) for s in stops) + "\n"
     monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
-    return main(["tour", "--socket", sock, "-q", *extra])
+    return main(["--socket", sock, "-q", "tour", *extra])
 
 
 def _three_stops(sample_files):
@@ -74,48 +74,12 @@ def test_tour_marks_exist_in_undisplayed_buffers(monkeypatch, nvim_sandbox, nv, 
     assert hl_rows == [3, 4, 5, 29, 30, 31]
 
 
-def test_announce_on_stop_change_only(monkeypatch, nvim_sandbox, nv, sample_files):
-    assert _run_tour(monkeypatch, nvim_sandbox, _three_stops(sample_files)) == 0
-    md_buf = nv.eval(f"bufnr('{sample_files['md']}')")
-    nv.command("messages clear")
-    # cursor lands at line 1 (outside any stop), so BufEnter alone is silent
-    nv.api.set_current_buf(md_buf)
-    nv.api.win_set_cursor(nv.api.get_current_win(), [11, 0])
-    nv.command("doautocmd CursorMoved")  # deterministic trigger
-    msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
-    assert "tour [2/3]: second stop" in msgs
-    # staying inside the same stop must not re-announce
-    nv.command("messages clear")
-    nv.api.win_set_cursor(nv.api.get_current_win(), [12, 0])
-    nv.command("doautocmd CursorMoved")
-    msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
-    assert "tour [" not in msgs
-    # entering a *different* stop must announce it (guards against a
-    # regression that only ever announces the first stop entered)
-    nv.command("messages clear")
-    py_buf = nv.eval(f"bufnr('{sample_files['py']}')")
-    nv.api.set_current_buf(py_buf)
-    nv.api.win_set_cursor(nv.api.get_current_win(), [31, 0])
-    nv.command("doautocmd CursorMoved")
-    msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
-    assert f"tour [3/3]: {sample_files['py']}:30" in msgs  # textless stop -> file:line
-    # re-entering an earlier stop announces again (change-debounce, not once-ever)
-    nv.command("messages clear")
-    nv.api.set_current_buf(md_buf)
-    nv.api.win_set_cursor(nv.api.get_current_win(), [11, 0])
-    nv.command("doautocmd CursorMoved")
-    msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
-    assert "tour [2/3]: second stop" in msgs
-
 
 def test_clear_removes_tour(monkeypatch, nvim_sandbox, nv, sample_files):
     assert _run_tour(monkeypatch, nvim_sandbox, _three_stops(sample_files)) == 0
-    assert nv.eval("exists('#VergilTour')") == 1
-    assert main(["clear", "--socket", nvim_sandbox, "-q"]) == 0
+    assert main(["--socket", nvim_sandbox, "-q", "clear"]) == 0
     for path in sample_files.values():
         assert _marks(nv, path) == []
-    assert nv.eval("exists('#VergilTour')") == 0
-    assert nv.exec_lua("return _G.vergil._tour == nil") is True
     qf = nv.eval("getqflist({'title':1,'size':1})")
     assert qf["title"] == ""
     assert qf["size"] == 0
@@ -130,12 +94,10 @@ def test_clear_leaves_user_quickfix_alone(monkeypatch, nvim_sandbox, nv, sample_
         "setqflist([], ' ', {'items': [{'filename': '%s', 'lnum': 1}], 'title': 'mylist'})"
         % sample_files["py"]
     )
-    assert main(["clear", "--socket", nvim_sandbox, "-q"]) == 0
+    assert main(["--socket", nvim_sandbox, "-q", "clear"]) == 0
     qf = nv.eval("getqflist({'title':1,'size':1})")
     assert qf["title"] == "mylist"
     assert qf["size"] == 1
-    # tour bookkeeping still torn down
-    assert nv.eval("exists('#VergilTour')") == 0
     assert _marks(nv, sample_files["py"]) == []
 
 
@@ -146,10 +108,9 @@ def test_clear_ends_tour_with_custom_title(monkeypatch, nvim_sandbox, nv, sample
     )
     assert rc == 0
     assert nv.eval("getqflist({'title':1})")["title"] == "auth refactor"
-    assert main(["clear", "--socket", nvim_sandbox, "-q"]) == 0
+    assert main(["--socket", nvim_sandbox, "-q", "clear"]) == 0
     for path in sample_files.values():
         assert _marks(nv, path) == []
-    assert nv.eval("exists('#VergilTour')") == 0
     qf = nv.eval("getqflist({'title':1,'size':1})")
     assert qf["title"] == ""
     assert qf["size"] == 0
@@ -158,21 +119,18 @@ def test_clear_ends_tour_with_custom_title(monkeypatch, nvim_sandbox, nv, sample
 
 def test_clear_file_keeps_tour_navigation(monkeypatch, nvim_sandbox, nv, sample_files):
     """A --file-scoped clear removes that file's marks only — the tour's
-    quickfix list, announcer, and other buffers' marks stay alive."""
+    quickfix list and other buffers' marks stay alive."""
     assert _run_tour(monkeypatch, nvim_sandbox, _three_stops(sample_files)) == 0
-    rc = main(["clear", "--socket", nvim_sandbox, "--file", sample_files["py"], "-q"])
+    rc = main(["--socket", nvim_sandbox, "-q", "clear", "--file", sample_files["py"]])
     assert rc == 0
     assert _marks(nv, sample_files["py"]) == []
     assert _marks(nv, sample_files["md"]) != []
-    assert nv.eval("exists('#VergilTour')") == 1
-    assert nv.exec_lua("return _G.vergil._tour ~= nil") is True
     qf = nv.eval("getqflist({'size':1})")
     assert qf["size"] == 3
     assert [w for w in nv.eval("getwininfo()") if w["quickfix"]] != []
     # a full clear afterwards tears everything down
-    assert main(["clear", "--socket", nvim_sandbox, "-q"]) == 0
+    assert main(["--socket", nvim_sandbox, "-q", "clear"]) == 0
     assert _marks(nv, sample_files["md"]) == []
-    assert nv.eval("exists('#VergilTour')") == 0
     assert nv.eval("getqflist({'size':1})")["size"] == 0
 
 
@@ -183,13 +141,12 @@ def test_missing_file_exits_2_and_stages_nothing(monkeypatch, nvim_sandbox, nv, 
     ]
     assert _run_tour(monkeypatch, nvim_sandbox, stops) == 2
     assert nv.eval("getqflist({'size':1})")["size"] == 0
-    assert nv.eval("exists('#VergilTour')") == 0
     assert nv.eval(f"bufnr('{sample_files['py']}')") == -1  # not even loaded
 
 
 def test_empty_stdin_exits_2(monkeypatch, nvim_sandbox, nv):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    assert main(["tour", "--socket", nvim_sandbox, "-q"]) == 2
+    assert main(["--socket", nvim_sandbox, "-q", "tour"]) == 2
     assert nv.eval("getqflist({'size':1})")["size"] == 0
 
 
@@ -261,3 +218,14 @@ def test_stop_past_eof_is_clamped(monkeypatch, nvim_sandbox, nv, sample_files):
     assert [m[1] for m in marks if "virt_lines" in m[3]] == [last_row]
     qf = nv.eval("getqflist({'items':1})")
     assert [i["lnum"] for i in qf["items"]] == [40]
+
+
+
+def test_message_fits_one_row(nvim_sandbox, nv):
+    nv.command("set columns=30")
+    nv.command("messages clear")
+    assert main(["--socket", nvim_sandbox, "-q", "message", "x" * 100, "-l", "warn"]) == 0
+    msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
+    line = msgs.strip().splitlines()[-1]
+    assert line.endswith("…")
+    assert nv.eval(f"strdisplaywidth('{line}')") <= 29

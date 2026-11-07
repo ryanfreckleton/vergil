@@ -23,10 +23,19 @@ Inside a `:terminal` buffer Neovim already exports `$NVIM`, so vergil
 auto-discovers it. Otherwise vergil falls back to scanning
 `/run/user/$UID/nvim.*.0` and `/tmp/nvim*.sock`.
 
-There is no persistent state on disk and no long-running process. Most
-commands are a single primitive RPC call; `vergil tour` stages state
-inside Neovim itself (a quickfix list, extmarks, one augroup), all of
-which `vergil clear` removes.
+There is no persistent state on disk and no long-running process. Each
+command is one Lua call into a small runtime vergil installs on connect
+(`src/vergil/lua/vergil.lua`); `vergil tour` stages state inside Neovim
+itself (a quickfix list and extmarks), all of which `vergil clear`
+removes.
+
+Vergil never shows a file in a terminal, quickfix, or scratch window. It
+uses the current window when that window shows a file, else the first
+file window in the current tab. So an agent that runs vergil from a
+`:terminal` inside the same nvim keeps its own view. Pass `--win HANDLE`
+(from the `win` column of any windows table) to choose a window yourself.
+Files open with `:noswapfile`, so a stale swap file never raises E325 or
+prompts, and a line past the end of the file clamps to the last line.
 
 ## Installation
 
@@ -41,8 +50,11 @@ flags. Output is self-documenting — every TOON block carries its own
 schema header and every command ends with a `hint:` line suggesting
 plausible next commands, so the CLI is its own reference.
 
-Common flags on every command: `--socket PATH`, `--json`, `--full`,
-`-q/--quiet`.
+Common flags go before the subcommand: `vergil --socket PATH --json
+open FILE`. They are `--socket PATH`, `--json`, `--full`, `-q/--quiet`.
+
+Exit codes: `0` success, `1` nvim rejected the operation (the reason is
+printed as `error: nvim: ...`), `2` configuration, IO, or input error.
 
 ### Guided tours
 
@@ -64,8 +76,8 @@ columns, so write it as prose). An optional `type` color-codes the stop:
 functionality, accent), or `bug` (red); leave it off for any other
 change. Each comment's gutter bar takes the same color. Walk the stops
 with `]q` /
-`[q` or `<CR>` in the quickfix window — as the cursor enters a stop, its
-first comment line is echoed (`tour [2/2]: ...`). Staging never moves
+`[q` or `<CR>` in the quickfix window; nvim shows `(2 of 2): <first
+comment line>` on each jump. Staging never moves
 your cursor or steals focus; `vergil clear` ends the tour.
 
 Be judicious with highlight ranges: highlight only what the comment is
@@ -82,6 +94,24 @@ and commentary uses `VergilTourComment` (`Comment`). All links are
 defined with `default = true`, so your colorscheme or a `:highlight`
 command overrides them, and `-g GROUP` swaps the untyped group for a
 single tour.
+
+### Scratch outlines
+
+`vergil scratch` opens a throwaway buffer in a new split with text you
+pass as an argument or on stdin (`-`). Give it `--ft markdown` for
+syntax colors and `-t TITLE` for a display name. Press `<CR>` on a
+`path/to/file.py:42` token and the file opens at that line in another
+window; the outline stays put. Use it for prose that does not fit
+per-line stops: a diff summary, a list of findings, an index of a tour.
+
+```bash
+vergil scratch - -t findings --ft markdown <<'EOF'
+# Review findings (press <CR> on a path to jump)
+
+- src/auth.py:12  token check moved
+- src/routes.py:40  callers pass the session
+EOF
+```
 
 ## AXI design notes
 
@@ -100,10 +130,12 @@ CLIs:
   changes landed without an extra `snapshot` call.
 - **Combined operations.** `point` is `goto`+float; `highlight -m` is
   `highlight`+float. One call, one round trip.
-- **Single staged round trip.** `vergil tour` validates every stop in
+- **One round trip per command.** Every operation is a single
+  `exec_lua` call into the runtime, and the confirmation (target window
+  state plus layout) is one more. `vergil tour` validates every stop in
   Python first (atomic: a bad stop stages nothing), then installs all
-  highlights, virtual-line comments, quickfix entries, and the announcer
-  autocmds in one `exec_lua` call.
+  highlights, virtual-line comments, and quickfix entries in that one
+  call.
 - **Content-first confirmations.** Every state-changing command finishes
   by printing the resulting layout. Agents can see whether the action
   landed correctly without a follow-up query.
@@ -113,7 +145,8 @@ CLIs:
   120 chars in default output and tagged with `(+N chars; --full)`.
 - **Structured errors with clean exit codes.** All error paths write
   `error: <reason>` to stderr and exit non-zero. Codes: `0` success,
-  `2` configuration/IO error (no nvim, missing file, bad input).
+  `1` nvim rejected the operation, `2` configuration/IO error (no nvim,
+  missing file, bad input).
 
 Pass `--json` on any command to opt into a stable JSON envelope when you
 need machine parsing.

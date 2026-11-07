@@ -9,8 +9,8 @@ allowed-tools: Bash, Read
 `vergil` drives a running Neovim over its msgpack-RPC socket. Use it to show
 the user code: open files, jump to positions, highlight ranges, and stage
 color-coded walkthroughs. Each call connects, acts, and exits. The only
-persistent state lives inside nvim: a tour's quickfix list, extmarks, and one
-augroup. `vergil clear` removes all of it.
+persistent state lives inside nvim: a tour's quickfix list and extmarks.
+`vergil clear` removes all of it.
 
 ## Connect to an nvim
 
@@ -54,8 +54,8 @@ Per stop:
   (accent / `DiffText`), `bug` (red / `DiffDelete`); omit for a neutral stop.
   The comment's gutter bar matches. Override the untyped band with `-g GROUP`.
 
-The user walks stops with `]q` / `[q` or `<CR>` in the quickfix window; the first
-comment line of each stop is echoed as they land on it (`tour [2/3]: ...`).
+The user walks stops with `]q` / `[q` or `<CR>` in the quickfix window; nvim
+shows `(2 of 3): <first comment line>` on each jump.
 Staging never moves the cursor or steals focus. `vergil clear` ends the tour.
 
 Keep highlight ranges tight: a changed condition, a new function's name, a
@@ -81,6 +81,27 @@ its virtual-line commentary wraps as prose. `point`/`highlight` floats accept
 `--transient` (dismiss on cursor or mode change) and `--ttl N` (dismiss after
 N seconds).
 
+## Scratch outlines (prose with jump links)
+
+`vergil scratch` opens a throwaway buffer in a new split. Press `<CR>` on a
+`path/to/file.py:42` token and that file opens at that line in another
+window; the outline stays. Use it when the explanation is an index or a
+summary rather than per-line stops: a list of findings, a diff overview, a
+reading order for a tour.
+
+```bash
+vergil --socket "$SOCK" scratch - -t findings --ft markdown <<'EOF'
+# Findings (press <CR> on a path to jump)
+
+- src/auth.py:12  token check moved here
+- src/routes.py:40  callers now pass the session
+EOF
+```
+
+`vergil split FILE -l N` adds a window for a second file beside the first.
+`vergil get-buffer START END` prints lines of the current buffer, including
+unsaved edits, when you need what the user sees rather than the file on disk.
+
 ## Inspect state
 
 ```bash
@@ -90,11 +111,18 @@ vergil --socket "$SOCK" snapshot    # tabs, windows, buffers, cursor, diagnostic
 
 ## Notes
 
-- Output is compact TOON. Add `--json` for machine parsing and `--full` to
-  disable truncation. Every command ends with a `hint:` line of plausible
-  next steps. State-changing commands append a `windows[...]` table that
-  shows where the action landed.
-- If you drive from a `:terminal` inside the same nvim, `open` edits the
-  focused window. Scan the `windows[...]` table for your own `term:` row and
-  switch focus first (`vergil eval 'execute("wincmd w")'`). A separate shell
-  (the common case) needs no such care.
+- Common flags (`--socket`, `--json`, `-q`, `--full`) go before the
+  subcommand. Output is compact TOON. Add `--json` for machine parsing and
+  `--full` to disable truncation. Every command ends with a `hint:` line of
+  plausible next steps. State-changing commands append a `windows[...]`
+  table that shows where the action landed.
+- Vergil never shows a file in a terminal, quickfix, or scratch window. It
+  uses the current window if that shows a file, else the first file window
+  in the current tab. Driving from a `:terminal` inside the same nvim (for
+  example Claude Code in claudecode.nvim) needs no special care: your
+  terminal keeps its buffer. Pass `--win HANDLE` from the `win` column to
+  pick a window yourself.
+- Stale swap files and line numbers past the end of a file are handled:
+  files open with `:noswapfile`, and lines clamp to the last line.
+- Errors print `error: ...` on stderr. Exit `2` means bad input or no nvim;
+  exit `1` means nvim rejected the operation (the reason follows `nvim:`).
