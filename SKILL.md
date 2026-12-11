@@ -118,10 +118,12 @@ vergil --socket "$SOCK" snapshot    # tabs, windows, buffers, cursor, diagnostic
   table that shows where the action landed.
 - Vergil never shows a file in a terminal, quickfix, or scratch window. It
   uses the current window if that shows a file, else the first file window
-  in the current tab. Driving from a `:terminal` inside the same nvim (for
+  in the current tab. If the tab has no file window, it opens a vertical
+  split for the file. Driving from a `:terminal` inside the same nvim (for
   example Claude Code in claudecode.nvim) needs no special care: your
   terminal keeps its buffer. Pass `--win HANDLE` from the `win` column to
-  pick a window yourself.
+  pick a window yourself. The handle must name a file window, except for
+  `split` and `scratch`.
 - Stale swap files and line numbers past the end of a file are handled:
   files open with `:noswapfile`, and lines clamp to the last line.
 - Errors print `error: ...` on stderr. Exit `2` means bad input or no nvim;

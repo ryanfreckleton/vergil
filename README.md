@@ -31,9 +31,12 @@ removes.
 
 Vergil never shows a file in a terminal, quickfix, or scratch window. It
 uses the current window when that window shows a file, else the first
-file window in the current tab. So an agent that runs vergil from a
+file window in the current tab. If the tab has no file window, vergil
+opens a vertical split for the file. So an agent that runs vergil from a
 `:terminal` inside the same nvim keeps its own view. Pass `--win HANDLE`
 (from the `win` column of any windows table) to choose a window yourself.
+The handle must name a file window, except for `split` and `scratch`,
+which add a window next to any window.
 Files open with `:noswapfile`, so a stale swap file never raises E325 or
 prompts, and a line past the end of the file clamps to the last line.
 

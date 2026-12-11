@@ -22,8 +22,9 @@ end
 
 -- Pick the window to operate in. An explicit handle wins. Otherwise the
 -- current window if it is a viewer, else the first viewer in the current
--- tab, else the current window. The "first viewer" rule is what keeps an
--- agent that drives vergil from a :terminal from replacing its own view.
+-- tab, else the current window (M.open then splits it; see there). The
+-- "first viewer" rule is what keeps an agent that drives vergil from a
+-- :terminal from replacing its own view.
 function M.target(win)
   if win and win ~= vim.NIL and win ~= 0 then
     if not api.nvim_win_is_valid(win) then error('invalid window: ' .. win, 0) end
@@ -171,9 +172,23 @@ end
 -- raise E325 nor pop the ATTENTION prompt. `hide`: a modified previous
 -- buffer stays alive in the buffer list instead of raising E37. The line is
 -- clamped to the buffer (stale line numbers are common in agent input).
+--
+-- A file never replaces the view of a non-viewer window. With no viewer in
+-- the tab (an agent's :terminal fills the screen), the file gets a vertical
+-- split carved from the target instead. An explicit o.win that is not a
+-- viewer is an error: an agent that passes its own terminal by mistake
+-- must keep its view.
 function M.open(o)
-  return api.nvim_win_call(M.target(o.win), function()
-    local cmd = o.split and ('noswapfile ' .. o.split) or 'noswapfile hide edit'
+  local target = M.target(o.win)
+  local split = o.split
+  if not split and not is_viewer(target) then
+    if o.win and o.win ~= vim.NIL and o.win ~= 0 then
+      error('window ' .. target .. ' is not a file window', 0)
+    end
+    split = 'vsplit'
+  end
+  return api.nvim_win_call(target, function()
+    local cmd = split and ('noswapfile ' .. split) or 'noswapfile hide edit'
     vim.cmd(cmd .. ' ' .. vim.fn.fnameescape(o.file))
     local buf = api.nvim_get_current_buf()
     local line = math.min(math.max(o.line or 1, 1), api.nvim_buf_line_count(buf))

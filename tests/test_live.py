@@ -93,11 +93,36 @@ def test_open_from_terminal_uses_file_window(nvim_sandbox, nv, sample_files):
     assert nv.eval(f"bufname({other[0]['bufnr']})") == sample_files["py"]
 
 
-def test_open_from_sole_terminal_falls_back_to_current(nvim_sandbox, nv, sample_files):
+def test_open_from_sole_terminal_splits(nvim_sandbox, nv, sample_files):
+    """With no file window at all, the file gets its own split: the
+    terminal keeps its view and focus. Found by the tear model test."""
     nv.command("terminal")
-    assert nv.eval("&buftype") == "terminal"
-    assert _run(nvim_sandbox, "open", sample_files["py"]) == 0
-    assert nv.eval("expand('%:p')") == sample_files["py"]
+    term_win = nv.eval("win_getid()")
+    term_buf = nv.eval("bufnr('%')")
+    assert _run(nvim_sandbox, "open", sample_files["py"], "-l", "3") == 0
+    assert nv.eval("win_getid()") == term_win
+    assert nv.eval(f"winbufnr({term_win})") == term_buf
+    other = [w for w in nv.eval("getwininfo()") if w["winid"] != term_win]
+    assert len(other) == 1
+    assert nv.eval(f"bufname({other[0]['bufnr']})") == sample_files["py"]
+    # The next command reuses that split instead of adding another.
+    assert _run(nvim_sandbox, "open", sample_files["md"]) == 0
+    assert len(nv.eval("getwininfo()")) == 2
+
+
+def test_open_win_on_a_terminal_is_rejected(nvim_sandbox, nv, sample_files, capsys):
+    """--win must name a file window: an agent that passes its own
+    terminal by mistake keeps its view."""
+    nv.command(f"edit {sample_files['md']}")
+    nv.command("botright split | terminal")
+    term_win = nv.eval("win_getid()")
+    term_buf = nv.eval("bufnr('%')")
+    assert _run(nvim_sandbox, "open", sample_files["py"], "--win", str(term_win)) == 1
+    assert "is not a file window" in capsys.readouterr().err
+    assert nv.eval(f"winbufnr({term_win})") == term_buf
+    # split may still carve a window out of any window.
+    assert _run(nvim_sandbox, "split", sample_files["py"], "--win", str(term_win)) == 0
+    assert nv.eval(f"winbufnr({term_win})") == term_buf
 
 
 def test_highlight_bands_lines_and_float_then_clear(nvim_sandbox, nv, sample_files):

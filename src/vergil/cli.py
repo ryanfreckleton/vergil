@@ -42,7 +42,7 @@ def _add_target_flag(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Window handle to operate in (see the 'win' column of any windows table). "
         "Default: the current window if it shows a file, else the first file window "
-        "in the current tab.",
+        "in the current tab, else a new vertical split.",
     )
 
 
