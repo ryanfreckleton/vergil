@@ -213,6 +213,50 @@ def test_scratch_outline_and_jump_link(nvim_sandbox, nv, sample_files):
     assert nv.eval(f"bufname(winbufnr({scratch_win}))").endswith("[vergil:outline]")
 
 
+def _outline(nvim_sandbox, nv, content):
+    """Stage a scratch outline, focus it, and return its window id."""
+    before = {w["winid"] for w in nv.eval("getwininfo()")}
+    assert _run(nvim_sandbox, "scratch", content, "-t", "outline") == 0
+    (win,) = {w["winid"] for w in nv.eval("getwininfo()")} - before
+    nv.api.set_current_win(win)
+    return win
+
+
+def test_jump_link_ignores_a_word_that_is_no_file(nvim_sandbox, nv, sample_files):
+    """<CR> on prose must not open an empty buffer named after the word.
+    Found by the tear model."""
+    nv.command(f"edit {sample_files['md']}")
+    win = _outline(nvim_sandbox, nv, f"see {sample_files['py']}:9")
+    bufs = nv.eval("len(getbufinfo())")
+    nv.command("normal! gg0")
+    nv.command("lua vergil.jump_link()")
+    assert nv.eval("win_getid()") == win
+    assert nv.eval("len(getbufinfo())") == bufs
+    assert nv.eval("v:errmsg") == ""
+
+
+def test_jump_link_accepts_punctuation_and_column(nvim_sandbox, nv, sample_files):
+    nv.command(f"edit {sample_files['md']}")
+    win = _outline(nvim_sandbox, nv, f"({sample_files['py']}:9:2), then `{sample_files['md']}`.")
+    nv.command("normal! gg0")
+    nv.command("lua vergil.jump_link()")
+    assert nv.eval("[expand('%:p'), line('.')]") == [sample_files["py"], 9]
+    nv.api.set_current_win(win)
+    nv.command("normal! gg$")
+    nv.command("lua vergil.jump_link()")
+    assert nv.eval("[expand('%:p'), line('.')]") == [sample_files["md"], 1]
+
+
+def test_jump_link_without_a_file_window_splits(nvim_sandbox, nv, sample_files):
+    win = _outline(nvim_sandbox, nv, f"{sample_files['py']}:999")
+    nv.command("only")
+    nv.command("normal! gg0")
+    nv.command("lua vergil.jump_link()")
+    assert nv.eval("[expand('%:p'), line('.')]") == [sample_files["py"], 40]  # clamped
+    assert len(nv.eval("getwininfo()")) == 2
+    assert nv.eval(f"bufname(winbufnr({win}))").endswith("[vergil:outline]")
+
+
 def test_get_buffer_slice(nvim_sandbox, nv, sample_files, capsys):
     nv.command(f"edit {sample_files['md']}")
     assert main(["--socket", nvim_sandbox, "get-buffer", "2", "3"]) == 0

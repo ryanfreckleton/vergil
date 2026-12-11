@@ -234,16 +234,30 @@ function M.scratch(o)
   end)
 end
 
+-- Split a whitespace-bounded token into (abspath, line) when it names a
+-- readable file, else nil. Accepts `path`, `path:line` and `path:line:col`,
+-- with the punctuation prose puts around a link: `(src/a.py:3),`.
+function M.parse_link(token)
+  token = (token or ''):gsub('^[%(%[<"\'`]+', ''):gsub('[%)%]>"\'`,.;:]+$', '')
+  local file, lnum = token:match('^(.+):(%d+):%d+$')
+  if not file then file, lnum = token:match('^(.+):(%d+)$') end
+  if not file then file = token end
+  if file == '' then return nil end
+  local abspath = vim.fn.fnamemodify(file, ':p')
+  if vim.fn.filereadable(abspath) == 0 then return nil end
+  return abspath, tonumber(lnum) or 1
+end
+
 -- Jump to the `path[:line]` under the cursor in a viewer window other than
 -- the current one, so a scratch outline stays put while the user reads
--- from it. Falls back to a vsplit when no other viewer exists.
+-- from it. With no other viewer the file gets a vertical split.
+--
+-- A word that names no readable file does nothing. Before this check,
+-- <CR> on any word of the prose opened an empty buffer of that name.
 function M.jump_link()
   -- <cWORD> is whitespace-bounded, so `path/to/foo.py:42` stays one token.
-  local token = vim.fn.expand('<cWORD>')
-  if token == nil or token == '' then return end
-  local file, lnum = token:match('^(.+):(%d+)$')
-  if not file then file, lnum = token, nil end
-  local abspath = vim.fn.fnamemodify(file, ':p')
+  local abspath, lnum = M.parse_link(vim.fn.expand('<cWORD>'))
+  if not abspath then return end
 
   local cur_win = api.nvim_get_current_win()
   local target
@@ -253,13 +267,15 @@ function M.jump_link()
       break
     end
   end
-  if not target then
-    vim.cmd('vertical wincmd F')
+  if target then
+    M.open({ win = target, file = abspath, line = lnum, col = 1 })
+    -- Focus follows the jump; `<C-w>p` returns to the outline.
+    api.nvim_set_current_win(target)
     return
   end
-  M.open({ win = target, file = abspath, line = tonumber(lnum) or 1, col = 1 })
-  -- Focus follows the jump; `:b#` or `<C-w>p` returns to the outline.
-  api.nvim_set_current_win(target)
+  vim.cmd('noswapfile vsplit ' .. vim.fn.fnameescape(abspath))
+  api.nvim_win_set_cursor(0, { math.min(lnum, api.nvim_buf_line_count(0)), 0 })
+  vim.cmd('normal! zz')
 end
 
 -- ---------------------------------------------------------------------------
@@ -433,7 +449,10 @@ function M.clear(file)
   -- Only drop a quickfix list vergil staged itself; never a user's list.
   local ctx = vim.fn.getqflist({ context = 1 }).context
   if type(ctx) == 'table' and ctx.vergil then
-    vim.cmd('cclose')
+    -- Empty the list first, and tolerate a failed :cclose. When the user
+    -- closed every other window, nvim refuses to close the quickfix window
+    -- (E444); the tour must still end, with that window left empty.
     vim.fn.setqflist({}, 'r', { items = {}, title = '', context = {} })
+    pcall(vim.cmd, 'cclose')
   end
 end

@@ -45,7 +45,10 @@ const FILE_NAMES = Object.keys(FILES) as File[];
 
 export type Act =
   | { op: "open"; file: File; line: number }
-  | { op: "highlight"; file: File; start: number; end: number }
+  | { op: "goto"; file: File; line: number }
+  // `--win`: the window at index `idx` of the snapshot, whatever it shows.
+  | { op: "openWin"; file: File; line: number; idx: number; win?: number }
+  | { op: "highlight"; file: File; start: number; end: number; msg?: boolean }
   | { op: "point"; file: File; line: number; transient: boolean }
   | { op: "tour"; tour: number }
   | { op: "message"; text: number; level: "info" | "warn" | "error" }
@@ -55,6 +58,8 @@ export type Act =
   | { op: "clearFile"; file: File }
   // What the user does between vergil calls.
   | { op: "user"; cmd: UserCmd }
+  // The user moves to a window (a click, or <C-w> keys).
+  | { op: "focus"; win: number }
   // A key the user presses (typed input, unlike an Ex command over RPC).
   | { op: "key"; keys: string };
 
@@ -69,6 +74,8 @@ const USER_CMDS = [
   "silent! cnext",
   // The user's own quickfix list: vergil must never drop it.
   'cgetexpr "a.py:2:mine"',
+  "tabnew",
+  "tabnext",
 ] as const;
 type UserCmd = (typeof USER_CMDS)[number];
 
@@ -113,6 +120,10 @@ export interface Snap {
   errors: string[];
   mode: string;
   blocking: boolean;
+  /** Number of the current tab. */
+  curtab: number;
+  /** Count of listed buffers. */
+  bufs: number;
 }
 export interface Reply {
   code: number;
@@ -166,7 +177,11 @@ class Sandbox {
     const env = { ...process.env };
     delete env.NVIM;
     delete env.NVIM_LISTEN_ADDRESS;
-    const nvim = [NVIM, "--clean", "--headless", "-n", "--listen", this.sock];
+    // No python3 provider: the stock python ftplugin probes for it with a
+    // child process (vim.system():wait()). Inside tear's sandbox that wait
+    // sometimes spins forever in the shim's virtual timers (about 1 trial in
+    // 250), and nvim stops answering. The probe is no part of vergil.
+    const nvim = [NVIM, "--clean", "--headless", "-n", "--cmd", "let g:loaded_python3_provider = 0", "--listen", this.sock];
     const [cmd, ...args] = DET ? [TEAR, "det", "exec", "--", ...nvim] : nvim;
     this.proc = spawn(cmd!, args, { stdio: "ignore", env, cwd: this.files });
     for (let i = 0; i < 400; i++) {
@@ -197,8 +212,8 @@ class Sandbox {
       timeout: 1500,
     });
     if (!r.error) return ((r.stdout ?? "") + (r.stderr ?? "")).trim();
-    // nvim does not answer. Report what its threads are doing (Linux only, best effort):
-    // a stall inside the sandbox was seen three times and never reproduced.
+    // nvim does not answer. Report what its threads are doing (Linux only, best
+    // effort). Set TEAR_CALL_TIMEOUT_MS=90000 so tear waits for this report.
     const pid = this.proc?.pid;
     const sh = spawnSync("bash", ["-c", `for t in /proc/${pid}/task/*; do echo "$(basename $t) $(cat $t/comm) $(awk '/^State/{print $2}' $t/status) sys=$(cut -d' ' -f1-3 $t/syscall)"; done; ps -o pcpu,time,cmd -p ${pid} | tail -1 | cut -c1-80; ls -la /proc/${pid}/fd | awk '{print $9,$10,$11}' | tr '\n' ';'; gdb -p ${pid} -batch -ex 'thread apply all bt 14' 2>&1 | grep -E '^#|^Thread' | cut -c1-160`], { encoding: "utf8", timeout: 20000 });
     return `no answer (${r.error.message})\n${sh.stdout}${sh.stderr}`;
@@ -260,8 +275,12 @@ function argv(app: Sandbox, a: Act): string[] {
   switch (a.op) {
     case "open":
       return ["open", app.path(a.file), "-l", String(a.line)];
+    case "goto":
+      return ["goto", `${app.path(a.file)}:${a.line}`];
+    case "openWin":
+      return ["open", app.path(a.file), "-l", String(a.line), "--win", String(a.win)];
     case "highlight":
-      return ["highlight", app.path(a.file), String(a.start), String(a.end)];
+      return ["highlight", app.path(a.file), String(a.start), String(a.end), ...(a.msg ? ["-m", "a note"] : [])];
     case "point":
       return ["point", `${app.path(a.file)}:${a.line}`, "-m", "look here\nsecond line", ...(a.transient ? ["--transient"] : [])];
     case "tour":
@@ -273,6 +292,7 @@ function argv(app: Sandbox, a: Act): string[] {
     case "scratch":
       return ["scratch", "see a.py:3\nand b.md:7", "-t", "outline", ...(a.vertical ? [] : ["--horizontal"])];
     case "user":
+    case "focus":
     case "key":
       throw new Error("a user action is not a vergil command");
     case "clear":
@@ -291,7 +311,7 @@ export const nvimHost = host<Sandbox, Act, Reply, Snap>({
   act(app, a) {
     const stdin =
       a.op === "tour" ? TOURS[a.tour]!.map((x) => JSON.stringify({ ...x, file: app.path(x.file) })).join("\n") : "";
-    const r = a.op === "user" ? app.user(a.cmd) : a.op === "key" ? app.keys(a.keys) : app.vergil(argv(app, a), stdin);
+    const r = a.op === "user" ? app.user(a.cmd) : a.op === "focus" ? app.user(`call win_gotoid(${a.win})`) : a.op === "key" ? app.keys(a.keys) : app.vergil(argv(app, a), stdin);
     return { code: r.code, stderr: r.stderr, snap: app.observe() };
   },
   observe: (app) => app.observe(),
@@ -312,6 +332,18 @@ function choices(snap: Snap): Choice<Act>[] {
     out.push(choice<Act>({ op: "user", cmd }, 3));
   }
   out.push(choice<Act>({ op: "key", keys: "j" }, 3), choice<Act>({ op: "key", keys: "<Esc>" }, 2));
+  // In a scratch outline, <CR> follows the link under the cursor: on a
+  // link to a.py:3, on a link to b.md:7, and on a word that is no link.
+  if (snap.wins.some((x) => x.current && x.buftype === "nofile" && !x.float)) {
+    for (const keys of ["ggw<CR>", "ggjw<CR>", "gg<CR>"]) out.push(choice<Act>({ op: "key", keys }, 8));
+  }
+  for (const x of snap.wins) {
+    // Outlines get more visits: their links are only reachable from there.
+    if (!x.float && !x.current) out.push(choice<Act>({ op: "focus", win: x.win }, x.buftype === "nofile" ? 8 : 1));
+  }
+  snap.wins.forEach((x, idx) => {
+    out.push(choice<Act>({ op: "openWin", file: FILE_NAMES[idx % 2]!, line: 9, idx, win: x.win }, 2));
+  });
   if (room) {
     out.push(choice<Act>({ op: "scratch", vertical: true }, 2), choice<Act>({ op: "scratch", vertical: false }, 2));
   }
@@ -325,6 +357,8 @@ function choices(snap: Snap): Choice<Act>[] {
       out.push(choice<Act>({ op: "split", file, line: 99, horizontal: true }, 2));
     }
     for (const line of LINES) out.push(choice<Act>({ op: "open", file, line }));
+    out.push(choice<Act>({ op: "goto", file, line: 12 }, 2));
+    out.push(choice<Act>({ op: "highlight", file, start: 6, end: 8, msg: true }, 2));
     for (const [start, end] of [[1, 1], [2, 5], [17, 30], [30, 17], [38, 99], [99, 120]]) {
       out.push(choice<Act>({ op: "highlight", file, start: start!, end: end! }));
     }
@@ -339,6 +373,13 @@ const bands = (snap: Snap, file: string): number[] =>
 /** A window vergil may show a file in. */
 const viewer = (w: Win): boolean => w.buftype === "" && !w.float;
 
+/** Where each link of the scratch outline leads. */
+const LINKS: Record<string, { file: File; line: number } | null> = {
+  "ggw<CR>": { file: "a.py", line: 3 },
+  "ggjw<CR>": { file: "b.md", line: 7 },
+  "gg<CR>": null,
+};
+
 /** Only what nvim can't tell us: its state before the step that is running. */
 interface State {
   before: Snap | null;
@@ -349,7 +390,7 @@ interface State {
 export default test<Act, State, { nvim: typeof nvimHost }>({
   id: "vergil",
   description: "vergil commands against a real nvim: marks, clears and errors",
-  maxSteps: 10,
+  maxSteps: 12,
   bug: BUG,
   hosts: { nvim: nvimHost },
   state: () => ({ before: null, transient: false }),
@@ -366,8 +407,8 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const before = w.state.before!;
     const after = reply.snap;
     const floats = (s: Snap) => s.wins.filter((x) => x.vfloat).length;
-    if (a.op === "user") {
-      assert(reply.code === 0, "user-command-runs", `:${a.cmd} failed: ${reply.stderr}`);
+    if (a.op === "user" || a.op === "focus") {
+      assert(reply.code === 0, "user-command-runs", `${JSON.stringify(a)} failed: ${reply.stderr}`);
       return;
     }
     if (a.op === "key") {
@@ -376,9 +417,40 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
       expect(floats(after), "key-closes-only-transient-float").toEqual(w.state.transient ? 0 : floats(before));
       expect(after.marks, "key-keeps-marks").toEqual(before.marks);
       w.state.transient = false;
+      if (a.keys in LINKS) {
+        const link = LINKS[a.keys];
+        const from = before.wins.find((x) => x.current)!;
+        const outline = after.wins.find((x) => x.win === from.win);
+        expect(outline?.buf, "jump-keeps-outline").toEqual(from.buf);
+        if (link) {
+          const now = after.wins.find((x) => x.current)!;
+          assert(
+            now.win !== from.win && now.name === link.file && now.line === link.line && viewer(now),
+            "jump-follows-link",
+            `after <CR> on ${link.file}:${link.line} the focused window is ${JSON.stringify(now)}`,
+          );
+        } else {
+          // <CR> on a word that is no link does nothing.
+          // (Floats are left out: the key press may close a transient one.)
+          const layout = (s: Snap) => s.wins.filter((x) => !x.float).map((x) => [x.win, x.buf, x.current]);
+          expect(layout(after), "jump-ignores-non-link").toEqual(layout(before));
+          expect(after.bufs, "jump-makes-no-buffer").toEqual(before.bufs);
+        }
+      }
       return;
     }
+    if (a.op === "openWin") {
+      const target = before.wins[a.idx]!;
+      if (!viewer(target)) {
+        // Not a file window: refused, and nothing changes.
+        expect(reply.code, "win-rejects-non-viewer").toEqual(1);
+        assert(reply.stderr.includes("is not a file window"), "win-reject-says-why", reply.stderr);
+        expect(after.wins, "win-reject-changes-no-window").toEqual(before.wins);
+        return;
+      }
+    }
     if (a.op === "point") w.state.transient = a.transient;
+    if (a.op === "highlight" && a.msg) w.state.transient = false;
     if (a.op === "clear" || a.op === "clearFile") w.state.transient = false;
     assert(reply.code === 0, "exit-zero", `vergil ${a.op} exited ${reply.code}: ${reply.stderr}`);
 
@@ -396,8 +468,10 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
       }
     }
     const added = after.wins.filter((x) => !was.has(x.win));
+    // The file is shown in the tab the user looks at.
     const shows = (x: Win, file: File, line: number) =>
-      x.name === file && viewer(x) && x.line === Math.min(line, FILES[file]);
+      x.name === file && viewer(x) && x.tab === after.curtab && x.line === Math.min(line, FILES[file]);
+    const hadViewer = before.wins.some((x) => viewer(x) && x.tab === before.curtab);
 
     // The marks a tour must leave: per file, the clamped bands and one note per stop.
     const tourMarks = (stops: Stop[]): Marks[] =>
@@ -459,6 +533,7 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
         const hi = Math.min(Math.max(a.start, a.end), n);
         const have = new Set(bands(after, a.file));
         assert(after.wins.some((x) => shows(x, a.file, Math.min(a.start, a.end))), "highlight-shows-file", `no file window shows ${a.file}`);
+        if (a.msg) expect(floats(after), "highlight-message-shows-one-float").toEqual(1);
         for (let ln = lo; ln <= hi; ln++) {
           assert(have.has(ln), "highlight-covers-range", `${a.file}:${ln} has no band after highlight ${a.start}..${a.end}`);
         }
@@ -468,7 +543,10 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
         expect(after.marks, "clear-removes-every-mark").toEqual([]);
         expect(floats(after), "clear-closes-floats").toEqual(0);
         if (before.qf.vergil) {
-          expect(after.qf, "clear-ends-tour").toEqual({ size: 0, title: "", vergil: false, open: false });
+          // nvim never closes its last window: there the quickfix window stays, empty.
+          const plain = before.wins.filter((x) => !x.float);
+          const last = plain.length === 1 && plain[0]!.buftype === "quickfix";
+          expect(after.qf, "clear-ends-tour").toEqual({ size: 0, title: "", vergil: false, open: last });
         } else {
           expect(after.qf, "clear-keeps-user-quickfix").toEqual(before.qf);
         }
@@ -481,10 +559,18 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
         expect(after.qf, "clear-file-keeps-quickfix").toEqual(before.qf);
         break;
       }
+      case "openWin": {
+        const now = after.wins.find((x) => x.win === a.win);
+        assert(now !== undefined && now.name === a.file && now.line === a.line, "win-shows-file", `window ${a.win} shows ${JSON.stringify(now)}`);
+        expect(added.length, "win-adds-no-window").toEqual(0);
+        expect(after.marks, "win-keeps-marks").toEqual(before.marks);
+        break;
+      }
       case "open":
+      case "goto":
         expect(after.marks, "open-keeps-marks").toEqual(before.marks);
         // With no file window, the file gets a split of its own.
-        expect(added.length, "open-reuses-a-viewer").toEqual(before.wins.some(viewer) ? 0 : 1);
+        expect(added.length, "open-reuses-a-viewer").toEqual(hadViewer ? 0 : 1);
         assert(after.wins.some((x) => shows(x, a.file, a.line)), "open-shows-file", `no file window shows ${a.file}:${a.line}`);
         break;
     }

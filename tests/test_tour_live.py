@@ -86,6 +86,20 @@ def test_clear_removes_tour(monkeypatch, nvim_sandbox, nv, sample_files):
     assert [w for w in nv.eval("getwininfo()") if w["quickfix"]] == []
 
 
+def test_clear_ends_tour_when_quickfix_is_the_last_window(
+    monkeypatch, nvim_sandbox, nv, sample_files
+):
+    """nvim refuses to close its last window (E444). clear must still end
+    the tour and exit 0. Found by the tear model."""
+    stops = [{"file": sample_files["py"], "line": 3, "text": "x"}]
+    assert _run_tour(monkeypatch, nvim_sandbox, stops) == 0
+    nv.command("close")  # the user closes the file window; quickfix is alone
+    assert nv.eval("&buftype") == "quickfix"
+    assert main(["--socket", nvim_sandbox, "-q", "clear"]) == 0
+    assert nv.eval("getqflist({'size':1,'title':1})") == {"size": 0, "title": ""}
+    assert nv.eval("getqflist({'context':1}).context") != {"vergil": True}
+
+
 def test_clear_leaves_user_quickfix_alone(monkeypatch, nvim_sandbox, nv, sample_files):
     assert _run_tour(monkeypatch, nvim_sandbox, _three_stops(sample_files)) == 0
     # A user list is a *new* stack entry (what :grep etc. create) — it has

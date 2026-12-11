@@ -73,6 +73,8 @@ return vim.json.encode({
     open = qf.winid ~= 0,
   },
   errors = errors,
+  curtab = api.nvim_tabpage_get_number(0),
+  bufs = #vim.fn.getbufinfo({ buflisted = 1 }),
   mode = api.nvim_get_mode().mode,
   blocking = api.nvim_get_mode().blocking,
 })
