@@ -232,7 +232,7 @@ def show_float(
 ) -> None:
     """Show `msg` in a float at the target window's cursor line.
 
-    Persistent by default; `transient` dismisses on cursor or mode change,
+    Persistent by default; `transient` dismisses on the next key press,
     `ttl` after N seconds. Either way the next vergil call that opens or
     clears floats replaces it.
     """

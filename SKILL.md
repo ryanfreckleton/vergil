@@ -78,7 +78,7 @@ vergil --socket "$SOCK" clear                                # remove all vergil
 Floating messages (`-m`) render on a single line and truncate at roughly one
 editor width. They fit a short phrase. For anything longer, use `vergil tour`;
 its virtual-line commentary wraps as prose. `point`/`highlight` floats accept
-`--transient` (dismiss on cursor or mode change) and `--ttl N` (dismiss after
+`--transient` (dismiss on the next key press) and `--ttl N` (dismiss after
 N seconds).
 
 ## Scratch outlines (prose with jump links)

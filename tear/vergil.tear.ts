@@ -30,6 +30,11 @@ const NVIM = process.env.VERGIL_TEAR_NVIM ?? "nvim";
 const PYTHON = process.env.VERGIL_TEAR_PYTHON ?? resolve(HERE, "../.venv/bin/python");
 const TEAR = process.env.TEAR_BIN ?? resolveTearBinaryPath();
 
+/** Limit for one call into nvim. Well under tear's 10 s host timeout, so a hang is reported with its cause. */
+const CALL_MS = 3000;
+/** VERGIL_TEAR_NO_DET=1 runs nvim outside tear's sandbox, to tell a sandbox fault from a vergil fault. */
+const DET = process.env.VERGIL_TEAR_NO_DET !== "1";
+
 /** The planted bug: `vergil clear` only clears the current buffer's marks. */
 export const BUG = "clear-current-only";
 
@@ -41,16 +46,48 @@ const FILE_NAMES = Object.keys(FILES) as File[];
 export type Act =
   | { op: "open"; file: File; line: number }
   | { op: "highlight"; file: File; start: number; end: number }
+  | { op: "point"; file: File; line: number; transient: boolean }
+  | { op: "tour"; tour: number }
+  | { op: "message"; text: number; level: "info" | "warn" | "error" }
   | { op: "split"; file: File; line: number; horizontal: boolean }
   | { op: "scratch"; vertical: boolean }
   | { op: "clear" }
   | { op: "clearFile"; file: File }
   // What the user does between vergil calls.
-  | { op: "user"; cmd: UserCmd };
+  | { op: "user"; cmd: UserCmd }
+  // A key the user presses (typed input, unlike an Ex command over RPC).
+  | { op: "key"; keys: string };
 
 /** Ex commands a user (or the agent's own terminal) may run at any time. */
-const USER_CMDS = ["wincmd w", "close", "split | terminal cat", "copen", "help"] as const;
+const USER_CMDS = [
+  "wincmd w",
+  "close",
+  "split | terminal cat",
+  "copen",
+  "help",
+  "normal! j",
+  "silent! cnext",
+  // The user's own quickfix list: vergil must never drop it.
+  'cgetexpr "a.py:2:mine"',
+] as const;
 type UserCmd = (typeof USER_CMDS)[number];
+
+/** Tours to stage. A stop: file, first line, last line, type, text. */
+type Stop = { file: File; line: number; end?: number; type?: "new" | "refactor" | "bug"; text?: string };
+const TOURS: Stop[][] = [
+  [
+    { file: "a.py", line: 3, end: 5, type: "new", text: "first stop" },
+    { file: "b.md", line: 10, type: "refactor", text: "second stop\nwith a second line" },
+    { file: "a.py", line: 38, end: 99, type: "bug", text: "past the end of the file" },
+  ],
+  [{ file: "b.md", line: 1, end: 2 }],
+  [
+    { file: "a.py", line: 99, text: "a line that does not exist" },
+    { file: "a.py", line: 3, end: 5, text: "the same range as another tour" },
+  ],
+];
+
+const MESSAGES = ["short", "x".repeat(200), "two\nlines", "wide ｗｉｄｅ ".repeat(12)];
 
 interface Win {
   win: number;
@@ -129,11 +166,9 @@ class Sandbox {
     const env = { ...process.env };
     delete env.NVIM;
     delete env.NVIM_LISTEN_ADDRESS;
-    this.proc = spawn(
-      TEAR,
-      ["det", "exec", "--", NVIM, "--clean", "--headless", "-n", "--listen", this.sock],
-      { stdio: "ignore", env, cwd: this.files },
-    );
+    const nvim = [NVIM, "--clean", "--headless", "-n", "--listen", this.sock];
+    const [cmd, ...args] = DET ? [TEAR, "det", "exec", "--", ...nvim] : nvim;
+    this.proc = spawn(cmd!, args, { stdio: "ignore", env, cwd: this.files });
     for (let i = 0; i < 400; i++) {
       if (existsSync(this.sock)) return;
       await new Promise((r) => setTimeout(r, 10));
@@ -142,24 +177,40 @@ class Sandbox {
   }
 
   /** Run one real vergil command against the sandbox. */
-  vergil(args: string[]): { code: number; stdout: string; stderr: string } {
+  vergil(args: string[], input = ""): { code: number; stdout: string; stderr: string } {
     const env: Record<string, string | undefined> = { ...process.env, PYTHONPATH: this.pythonPath };
     delete env.NVIM;
     delete env.NVIM_LISTEN_ADDRESS;
     const r = spawnSync(
       PYTHON,
       ["-c", "import sys; from vergil.cli import main; sys.exit(main())", "--socket", this.sock, "--json", ...args],
-      { env, cwd: this.files, encoding: "utf8", timeout: 8000 },
+      { env, cwd: this.files, encoding: "utf8", timeout: CALL_MS, input },
     );
+    if (r.error) return { code: -1, stdout: "", stderr: `vergil did not finish in ${CALL_MS} ms (${r.error.message}); nvim: ${this.probe()}` };
     return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: (r.stderr ?? "").trim() };
+  }
+
+  /** What nvim is doing, for a failure report. Never throws. */
+  probe(): string {
+    const r = spawnSync(NVIM, ["--clean", "--headless", "--server", this.sock, "--remote-expr", "string(nvim_get_mode())"], {
+      encoding: "utf8",
+      timeout: 1500,
+    });
+    if (!r.error) return ((r.stdout ?? "") + (r.stderr ?? "")).trim();
+    // nvim does not answer. Report what its threads are doing (Linux only, best effort):
+    // a stall inside the sandbox was seen three times and never reproduced.
+    const pid = this.proc?.pid;
+    const sh = spawnSync("bash", ["-c", `for t in /proc/${pid}/task/*; do echo "$(basename $t) $(cat $t/comm) $(awk '/^State/{print $2}' $t/status) sys=$(cut -d' ' -f1-3 $t/syscall)"; done; ps -o pcpu,time,cmd -p ${pid} | tail -1 | cut -c1-80; ls -la /proc/${pid}/fd | awk '{print $9,$10,$11}' | tr '\n' ';'; gdb -p ${pid} -batch -ex 'thread apply all bt 14' 2>&1 | grep -E '^#|^Thread' | cut -c1-160`], { encoding: "utf8", timeout: 20000 });
+    return `no answer (${r.error.message})\n${sh.stdout}${sh.stderr}`;
   }
 
   observe(): Snap {
     const r = spawnSync(
       NVIM,
       ["--clean", "--headless", "--server", this.sock, "--remote-expr", `luaeval("loadfile('${OBSERVE}')(_A)", '${this.files}')`],
-      { encoding: "utf8", timeout: 8000 },
+      { encoding: "utf8", timeout: CALL_MS },
     );
+    if (r.error) throw new Error(`observe did not finish in ${CALL_MS} ms (${r.error.message}); nvim: ${this.probe()}`);
     const out = (r.stdout ?? "") + (r.stderr ?? "");
     const json = out.slice(out.indexOf("{"));
     try {
@@ -174,8 +225,19 @@ class Sandbox {
     const r = spawnSync(
       NVIM,
       ["--clean", "--headless", "--server", this.sock, "--remote-expr", `execute('${cmd}')`],
-      { encoding: "utf8", timeout: 8000 },
+      { encoding: "utf8", timeout: CALL_MS },
     );
+    if (r.error) return { code: -1, stderr: `:${cmd} did not finish in ${CALL_MS} ms; nvim: ${this.probe()}` };
+    return { code: r.status ?? -1, stderr: (r.stderr ?? "").trim() };
+  }
+
+  /** Type keys as the user would. */
+  keys(keys: string): { code: number; stderr: string } {
+    const r = spawnSync(NVIM, ["--clean", "--headless", "--server", this.sock, "--remote-send", keys], {
+      encoding: "utf8",
+      timeout: CALL_MS,
+    });
+    if (r.error) return { code: -1, stderr: `keys ${keys} did not finish in ${CALL_MS} ms; nvim: ${this.probe()}` };
     return { code: r.status ?? -1, stderr: (r.stderr ?? "").trim() };
   }
 
@@ -200,12 +262,19 @@ function argv(app: Sandbox, a: Act): string[] {
       return ["open", app.path(a.file), "-l", String(a.line)];
     case "highlight":
       return ["highlight", app.path(a.file), String(a.start), String(a.end)];
+    case "point":
+      return ["point", `${app.path(a.file)}:${a.line}`, "-m", "look here\nsecond line", ...(a.transient ? ["--transient"] : [])];
+    case "tour":
+      return ["tour", "--title", `tour ${a.tour}`];
+    case "message":
+      return ["message", MESSAGES[a.text]!, "-l", a.level];
     case "split":
       return ["split", app.path(a.file), "-l", String(a.line), ...(a.horizontal ? ["--horizontal"] : [])];
     case "scratch":
       return ["scratch", "see a.py:3\nand b.md:7", "-t", "outline", ...(a.vertical ? [] : ["--horizontal"])];
     case "user":
-      throw new Error("a user command is not a vergil command");
+    case "key":
+      throw new Error("a user action is not a vergil command");
     case "clear":
       return ["clear"];
     case "clearFile":
@@ -220,7 +289,9 @@ export const nvimHost = host<Sandbox, Act, Reply, Snap>({
     return app;
   },
   act(app, a) {
-    const r = a.op === "user" ? app.user(a.cmd) : app.vergil(argv(app, a));
+    const stdin =
+      a.op === "tour" ? TOURS[a.tour]!.map((x) => JSON.stringify({ ...x, file: app.path(x.file) })).join("\n") : "";
+    const r = a.op === "user" ? app.user(a.cmd) : a.op === "key" ? app.keys(a.keys) : app.vergil(argv(app, a), stdin);
     return { code: r.code, stderr: r.stderr, snap: app.observe() };
   },
   observe: (app) => app.observe(),
@@ -232,16 +303,23 @@ const LINES = [1, 2, 17, 30, 40, 99];
 
 function choices(snap: Snap): Choice<Act>[] {
   const out: Choice<Act>[] = [choice<Act>({ op: "clear" }, 2)];
-  const room = snap.wins.length < 5;
+  const plain = snap.wins.filter((x) => !x.float).length;
+  const room = plain < 5;
   for (const cmd of USER_CMDS) {
-    if (cmd === "close" && snap.wins.length < 2) continue;
+    // nvim refuses to close the last window that is not a float.
+    if (cmd === "close" && plain < 2) continue;
     if (cmd !== "wincmd w" && cmd !== "close" && !room) continue;
     out.push(choice<Act>({ op: "user", cmd }, 3));
   }
+  out.push(choice<Act>({ op: "key", keys: "j" }, 3), choice<Act>({ op: "key", keys: "<Esc>" }, 2));
   if (room) {
     out.push(choice<Act>({ op: "scratch", vertical: true }, 2), choice<Act>({ op: "scratch", vertical: false }, 2));
   }
+  TOURS.forEach((_, tour) => out.push(choice<Act>({ op: "tour", tour }, 3)));
+  MESSAGES.forEach((_, text) => out.push(choice<Act>({ op: "message", text, level: (["info", "warn", "error"] as const)[text % 3]! })));
   for (const file of FILE_NAMES) {
+    out.push(choice<Act>({ op: "point", file, line: 4, transient: false }, 2));
+    out.push(choice<Act>({ op: "point", file, line: 99, transient: true }, 2));
     if (room) {
       out.push(choice<Act>({ op: "split", file, line: 7, horizontal: false }, 2));
       out.push(choice<Act>({ op: "split", file, line: 99, horizontal: true }, 2));
@@ -264,6 +342,8 @@ const viewer = (w: Win): boolean => w.buftype === "" && !w.float;
 /** Only what nvim can't tell us: its state before the step that is running. */
 interface State {
   before: Snap | null;
+  /** The open vergil float, if any, closes on the next key press. */
+  transient: boolean;
 }
 
 export default test<Act, State, { nvim: typeof nvimHost }>({
@@ -272,7 +352,7 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
   maxSteps: 10,
   bug: BUG,
   hosts: { nvim: nvimHost },
-  state: () => ({ before: null }),
+  state: () => ({ before: null, transient: false }),
   choices: (w) => choices(w.snapshots.nvim),
 
   act(w, a) {
@@ -285,16 +365,29 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const a = sent.action;
     const before = w.state.before!;
     const after = reply.snap;
+    const floats = (s: Snap) => s.wins.filter((x) => x.vfloat).length;
     if (a.op === "user") {
       assert(reply.code === 0, "user-command-runs", `:${a.cmd} failed: ${reply.stderr}`);
       return;
     }
+    if (a.op === "key") {
+      assert(reply.code === 0, "user-key-runs", `keys ${a.keys} failed: ${reply.stderr}`);
+      // A key press closes a transient float and nothing else.
+      expect(floats(after), "key-closes-only-transient-float").toEqual(w.state.transient ? 0 : floats(before));
+      expect(after.marks, "key-keeps-marks").toEqual(before.marks);
+      w.state.transient = false;
+      return;
+    }
+    if (a.op === "point") w.state.transient = a.transient;
+    if (a.op === "clear" || a.op === "clearFile") w.state.transient = false;
     assert(reply.code === 0, "exit-zero", `vergil ${a.op} exited ${reply.code}: ${reply.stderr}`);
 
     // Rules for every vergil command.
     const was = new Map(before.wins.map((x) => [x.win, x]));
     const cur = (s: Snap) => s.wins.find((x) => x.current)?.win;
-    expect(cur(after), "focus-stays").toEqual(cur(before));
+    // One exception: `clear` closes the tour's quickfix window, so focus must leave it.
+    const closesFocused = a.op === "clear" && before.qf.vergil && before.wins.some((x) => x.current && x.buftype === "quickfix");
+    if (!closesFocused) expect(cur(after), "focus-stays").toEqual(cur(before));
     for (const now of after.wins) {
       const old = was.get(now.win);
       if (old && !viewer(old)) {
@@ -306,7 +399,47 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const shows = (x: Win, file: File, line: number) =>
       x.name === file && viewer(x) && x.line === Math.min(line, FILES[file]);
 
+    // The marks a tour must leave: per file, the clamped bands and one note per stop.
+    const tourMarks = (stops: Stop[]): Marks[] =>
+      FILE_NAMES.map((name) => {
+        const mine = stops.filter((x) => x.file === name);
+        const lines: number[] = [];
+        for (const x of mine) {
+          const lo = Math.min(x.line, FILES[name]);
+          const hi = Math.min(x.end ?? x.line, FILES[name]);
+          for (let ln = lo; ln <= hi; ln++) lines.push(ln);
+        }
+        return { name, lines: lines.sort((p, q) => p - q), notes: mine.length };
+      }).filter((m) => m.notes > 0);
+    const sorted = (marks: Marks[]): Marks[] =>
+      marks.map((m) => ({ ...m, lines: [...m.lines].sort((p, q) => p - q) })).sort((p, q) => p.name.localeCompare(q.name));
+
     switch (a.op) {
+      case "tour": {
+        const stops = TOURS[a.tour]!;
+        // Staging only: nothing the user looks at moves.
+        for (const now of after.wins) {
+          const old = was.get(now.win);
+          // Two exceptions: the quickfix list is replaced, and a terminal moves
+          // its own cursor when :copen resizes it.
+          if (!old || old.buftype === "quickfix") continue;
+          expect(now.buf, "tour-moves-no-window").toEqual(old.buf);
+          if (old.buftype !== "terminal") expect(now.line, "tour-moves-no-cursor").toEqual(old.line);
+        }
+        expect(after.qf, "tour-stages-quickfix").toEqual({ size: stops.length, title: `tour ${a.tour}`, vergil: true, open: true });
+        expect(sorted(after.marks), "tour-replaces-all-marks").toEqual(tourMarks(stops));
+        break;
+      }
+      case "point": {
+        assert(after.wins.some((x) => shows(x, a.file, a.line)), "point-shows-file", `no file window shows ${a.file}:${a.line}`);
+        expect(floats(after), "point-shows-one-float").toEqual(1);
+        expect(after.marks, "point-keeps-marks").toEqual(before.marks);
+        break;
+      }
+      case "message":
+        expect(after.wins, "message-changes-no-window").toEqual(before.wins);
+        expect(after.marks, "message-keeps-marks").toEqual(before.marks);
+        break;
       case "split": {
         expect(added.length, "split-adds-one-window").toEqual(1);
         assert(shows(added[0]!, a.file, a.line), "split-shows-file", `the new window shows ${JSON.stringify(added[0])}`);
@@ -332,13 +465,20 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
         break;
       }
       case "clear":
-        expect(reply.snap.marks, "clear-removes-every-mark").toEqual([]);
+        expect(after.marks, "clear-removes-every-mark").toEqual([]);
+        expect(floats(after), "clear-closes-floats").toEqual(0);
+        if (before.qf.vergil) {
+          expect(after.qf, "clear-ends-tour").toEqual({ size: 0, title: "", vergil: false, open: false });
+        } else {
+          expect(after.qf, "clear-keeps-user-quickfix").toEqual(before.qf);
+        }
         break;
       case "clearFile": {
         // That file's marks go; every other buffer keeps its own.
         const others = (marks: Marks[]) => marks.filter((m) => m.name !== a.file);
         expect(bands(reply.snap, a.file), "clear-file-removes-its-marks").toEqual([]);
         expect(others(after.marks), "clear-file-keeps-other-marks").toEqual(others(before.marks));
+        expect(after.qf, "clear-file-keeps-quickfix").toEqual(before.qf);
         break;
       }
       case "open":
@@ -354,5 +494,6 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const snap = w.snapshots.nvim;
     expect(snap.errors, "no-nvim-error").toEqual([]);
     assert(!snap.blocking, "never-blocks", "nvim waits at a prompt");
+    assert(snap.wins.filter((x) => x.vfloat).length <= 1, "at-most-one-float", "two vergil floats are open");
   },
 });

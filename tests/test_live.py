@@ -146,6 +146,50 @@ def test_point_with_ttl_closes_float(nvim_sandbox, nv, sample_files):
     assert [w for w in nv.api.list_wins() if nv.api.win_get_config(w)["relative"]] == []
 
 
+def _floats(nv):
+    return nv.eval(
+        "len(filter(nvim_list_wins(), {_, w -> nvim_win_get_config(w).relative != ''}))"
+    )
+
+
+def test_transient_float_survives_terminal_output(nvim_sandbox, nv, sample_files):
+    """Output in a focused terminal moves its cursor (CursorMoved) with no
+    user action; a transient float must outlive it. Found by the tear model."""
+    nv.command(f"edit {sample_files['md']}")
+    nv.command("botright split | terminal sh -c 'while :; do date; sleep 0.05; done'")
+    time.sleep(0.3)
+    loc = f"{sample_files['py']}:3"
+    assert _run(nvim_sandbox, "point", loc, "-m", "note", "--transient") == 0
+    time.sleep(0.5)
+    assert _floats(nv) == 1
+
+
+def test_transient_float_closes_on_key_press(nvim_sandbox, nv, sample_files):
+    loc = f"{sample_files['py']}:3"
+    assert _run(nvim_sandbox, "point", loc, "-m", "note", "--transient") == 0
+    assert _floats(nv) == 1
+    nv.input("j")
+    nv.command("sleep 20m")
+    assert _floats(nv) == 0
+    # A later key press finds no watcher and no float: nothing to do.
+    nv.input("j")
+    assert _floats(nv) == 0
+
+
+def test_transient_float_closes_on_key_press_in_terminal_mode(nvim_sandbox, nv, sample_files):
+    nv.command(f"edit {sample_files['md']}")
+    nv.command("botright split | terminal cat")
+    nv.input("i")
+    assert nv.eval("mode()") == "t"
+    loc = f"{sample_files['py']}:3"
+    assert _run(nvim_sandbox, "point", loc, "-m", "note", "--transient") == 0
+    assert nv.eval("mode()") == "t"  # vergil left the user in terminal mode
+    assert _floats(nv) == 1
+    nv.input("x")
+    time.sleep(0.1)
+    assert _floats(nv) == 0
+
+
 def test_split_adds_window(nvim_sandbox, nv, sample_files):
     nv.command(f"edit {sample_files['md']}")
     assert _run(nvim_sandbox, "split", sample_files["py"], "-l", "7", "-H") == 0

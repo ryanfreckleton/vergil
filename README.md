@@ -153,3 +153,30 @@ CLIs:
 
 Pass `--json` on any command to opt into a stable JSON envelope when you
 need machine parsing.
+
+## Tests
+
+```bash
+uv run --group dev pytest          # unit tests and live tests against a headless nvim
+```
+
+`tear/` holds a model test for [tear](https://github.com/anomalyco/tear).
+It runs seeded sequences of real vergil commands and user actions against
+a real `nvim --clean --headless`, and checks the rules above after every
+step. nvim runs inside tear's deterministic sandbox (virtual clock, fixed
+seed, no network), so a failure replays exactly from its token.
+
+```bash
+cd tear && bun install
+bunx tear test vergil.tear.ts --runs 200     # explore
+bunx tear test vergil.tear.ts --plant-bug    # prove the test can fail
+bunx tear test vergil.tear.ts --replay TOKEN # reproduce one failure
+```
+
+It needs Bun and `uv sync` (for `.venv`). An AppImage nvim does not start
+inside the sandbox; set `VERGIL_TEAR_NVIM` to an extracted or distro
+binary. `VERGIL_TEAR_NO_DET=1` runs nvim outside the sandbox.
+
+Limits: nvim runs headless, so the model cannot see the rendered screen or
+a hit-enter prompt. `--ttl` is not in the model: the sandbox's virtual
+clock jumps ahead whenever nvim is idle.

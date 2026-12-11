@@ -50,7 +50,7 @@ def _add_float_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--transient",
         action="store_true",
-        help="Dismiss the float on cursor or mode change (covers terminal mode).",
+        help="Dismiss the float on the next key press or click (covers terminal mode).",
     )
     parser.add_argument(
         "--ttl", type=float, default=None, help="Dismiss the float after N seconds."

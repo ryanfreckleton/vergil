@@ -266,7 +266,11 @@ end
 -- Floats
 -- ---------------------------------------------------------------------------
 
+-- on_key namespace of the transient float's key watcher.
+local KEY_NS = api.nvim_create_namespace('vergil_transient')
+
 function M.close_floats()
+  vim.on_key(nil, KEY_NS)
   for _, w in ipairs(api.nvim_list_wins()) do
     local ok, tag = pcall(api.nvim_win_get_var, w, 'vergil_float')
     if ok and tag then pcall(api.nvim_win_close, w, true) end
@@ -274,9 +278,15 @@ function M.close_floats()
 end
 
 -- Show o.text in a float anchored at the target window's cursor line.
--- Persistent by default. o.transient closes it on the next cursor or mode
--- change (terminal mode included); o.ttl_ms closes it after a delay. With
--- neither it lasts until the next vergil call that opens or clears floats.
+-- Persistent by default. o.transient closes it on the user's next key
+-- press or mouse click, in any mode (terminal mode included); o.ttl_ms
+-- closes it after a delay. With neither it lasts until the next vergil
+-- call that opens or clears floats.
+--
+-- Transient watches keys (vim.on_key), not CursorMoved/ModeChanged. Those
+-- events also fire with no user action: output in a focused terminal moves
+-- its cursor, and vergil's own nvim_win_call out of a terminal changes the
+-- mode. Either closed the float before the user had read it.
 function M.float(o)
   M.close_floats()
   local lines = vim.split(o.text or '', '\n', { plain = true })
@@ -297,8 +307,11 @@ function M.float(o)
   api.nvim_win_set_var(win, 'vergil_float', true)
   local function close() pcall(api.nvim_win_close, win, true) end
   if o.transient then
-    api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'TermLeave', 'ModeChanged' },
-      { once = true, callback = close })
+    vim.on_key(function()
+      vim.on_key(nil, KEY_NS)
+      -- Scheduled: a window must not close while nvim handles the key.
+      vim.schedule(close)
+    end, KEY_NS)
   end
   if (o.ttl_ms or 0) > 0 then
     vim.defer_fn(close, o.ttl_ms)
@@ -374,8 +387,12 @@ function M.tour(stops, opts)
   -- context tags the list as vergil-owned so M.clear can recognize it
   -- regardless of --title.
   vim.fn.setqflist({}, 'r', { items = items, title = opts.title, context = { vergil = true } })
+  -- Restore focus by handle, not `wincmd p`: when the quickfix window is
+  -- already open and focused, :copen moves nowhere and `wincmd p` would
+  -- then take the user to some other window.
+  local cur = api.nvim_get_current_win()
   vim.cmd('botright copen')
-  vim.cmd('wincmd p')
+  if api.nvim_win_is_valid(cur) then api.nvim_set_current_win(cur) end
   return total
 end
 
