@@ -59,6 +59,9 @@ open FILE`. They are `--socket PATH`, `--json`, `--full`, `-q/--quiet`.
 Exit codes: `0` success, `1` nvim rejected the operation (the reason is
 printed as `error: nvim: ...`), `2` configuration, IO, or input error.
 
+When nvim waits at a hit-enter prompt it answers no request. Vergil then
+exits `1` at once instead of hanging; press Enter in nvim and retry.
+
 ### Guided tours
 
 `vergil tour` reads stops as JSON Lines on stdin and stages a whole
@@ -177,6 +180,19 @@ It needs Bun and `uv sync` (for `.venv`). An AppImage nvim does not start
 inside the sandbox; set `VERGIL_TEAR_NVIM` to an extracted or distro
 binary. `VERGIL_TEAR_NO_DET=1` runs nvim outside the sandbox.
 
-Limits: nvim runs headless, so the model cannot see the rendered screen or
-a hit-enter prompt. `--ttl` is not in the model: the sandbox's virtual
-clock jumps ahead whenever nvim is idle.
+By default nvim runs headless, and a headless nvim never shows a hit-enter
+prompt. Screen mode runs nvim with its real terminal UI in a pty, through
+[terminal-control](https://github.com/anomalyco/terminal-control). The
+model then also reads the screen: no command may end at a prompt or leave
+an error on screen, and a command sent while nvim waits at a prompt must
+fail fast.
+
+```bash
+bun add -d @kitlangton/terminal-control      # prebuilt termctrl
+VERGIL_TEAR_TERMCTRL=/path/to/termctrl bunx tear test vergil.tear.ts --runs 100
+```
+
+Limits: the screen is read after each step, so an error that flashes and
+is redrawn within one step is only caught through `:messages`. `--ttl` is
+not in the model: the sandbox's virtual clock jumps ahead whenever nvim is
+idle.

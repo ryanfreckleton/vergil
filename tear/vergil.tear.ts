@@ -35,6 +35,15 @@ const CALL_MS = 3000;
 /** VERGIL_TEAR_NO_DET=1 runs nvim outside tear's sandbox, to tell a sandbox fault from a vergil fault. */
 const DET = process.env.VERGIL_TEAR_NO_DET !== "1";
 
+/**
+ * VERGIL_TEAR_TERMCTRL: path of `termctrl` (anomalyco/terminal-control). When
+ * set, nvim runs with its real terminal UI in a pty, and the model also reads
+ * the screen. Only then does nvim show a hit-enter prompt.
+ */
+const TERMCTRL = process.env.VERGIL_TEAR_TERMCTRL;
+const TUI = TERMCTRL !== undefined && TERMCTRL !== "";
+const PROMPT = /Press ENTER|-- More --/;
+
 /** The planted bug: `vergil clear` only clears the current buffer's marks. */
 export const BUG = "clear-current-only";
 
@@ -60,6 +69,8 @@ export type Act =
   | { op: "user"; cmd: UserCmd }
   // The user moves to a window (a click, or <C-w> keys).
   | { op: "focus"; win: number }
+  // The user runs a command whose output ends at a hit-enter prompt (screen mode only).
+  | { op: "prompt" }
   // A key the user presses (typed input, unlike an Ex command over RPC).
   | { op: "key"; keys: string };
 
@@ -91,6 +102,11 @@ const TOURS: Stop[][] = [
   [
     { file: "a.py", line: 99, text: "a line that does not exist" },
     { file: "a.py", line: 3, end: 5, text: "the same range as another tour" },
+  ],
+  // Commentary wider than the screen: walking the tour must raise no prompt.
+  [
+    { file: "b.md", line: 4, type: "new", text: "a long first line of commentary ".repeat(6) },
+    { file: "a.py", line: 20, text: "ｗｉｄｅ ｃｈａｒａｃｔｅｒｓ ".repeat(8) + "\nsecond line" },
   ],
 ];
 
@@ -124,6 +140,10 @@ export interface Snap {
   curtab: number;
   /** Count of listed buffers. */
   bufs: number;
+  /** The screen, when nvim waits at a hit-enter prompt; else "". Screen mode only. */
+  prompt: string;
+  /** Screen lines that show an nvim error (E123: ...). Screen mode only. */
+  screenErrors: string[];
 }
 export interface Reply {
   code: number;
@@ -138,12 +158,19 @@ class Sandbox {
   readonly sock: string;
   readonly pythonPath: string;
   private proc: ChildProcess | undefined;
+  private readonly session: string;
+  /** The last snapshot read; reported again while a prompt blocks nvim. */
+  private last: Snap = {
+    wins: [], marks: [], qf: { size: 0, title: "", vergil: false, open: false }, errors: [],
+    mode: "n", blocking: false, curtab: 1, bufs: 1, prompt: "", screenErrors: [],
+  };
 
   constructor(bug: string | undefined) {
     // A short path: unix socket paths are capped near 107 bytes on Linux.
     this.dir = mkdtempSync(join(tmpdir(), "vt-"));
     this.files = join(this.dir, "f");
     this.sock = join(this.dir, "nvim.sock");
+    this.session = this.dir.split("/").pop()!;
     mkdirSync(this.files);
     for (const [name, lines] of Object.entries(FILES)) {
       let text = "";
@@ -182,8 +209,18 @@ class Sandbox {
     // sometimes spins forever in the shim's virtual timers (about 1 trial in
     // 250), and nvim stops answering. The probe is no part of vergil.
     const nvim = [NVIM, "--clean", "--headless", "-n", "--cmd", "let g:loaded_python3_provider = 0", "--listen", this.sock];
+    if (TUI) nvim.splice(nvim.indexOf("--headless"), 1);
     const [cmd, ...args] = DET ? [TEAR, "det", "exec", "--", ...nvim] : nvim;
-    this.proc = spawn(cmd!, args, { stdio: "ignore", env, cwd: this.files });
+    if (TUI) {
+      const r = spawnSync(TERMCTRL!, ["start", this.session, "--cols", "80", "--rows", "24", "--cwd", this.files, "--", cmd!, ...args], {
+        env: { ...env, TERM: "xterm-256color" },
+        encoding: "utf8",
+        timeout: CALL_MS,
+      });
+      if (r.status !== 0) throw new Error(`termctrl start failed: ${r.stderr}`);
+    } else {
+      this.proc = spawn(cmd!, args, { stdio: "ignore", env, cwd: this.files });
+    }
     for (let i = 0; i < 400; i++) {
       if (existsSync(this.sock)) return;
       await new Promise((r) => setTimeout(r, 10));
@@ -205,8 +242,15 @@ class Sandbox {
     return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: (r.stderr ?? "").trim() };
   }
 
+  /** The visible screen (screen mode only). */
+  screen(): string {
+    const r = spawnSync(TERMCTRL!, ["show", this.session, "--settle-ms", "40", "--deadline-ms", "1000"], { encoding: "utf8", timeout: CALL_MS });
+    return r.stdout ?? "";
+  }
+
   /** What nvim is doing, for a failure report. Never throws. */
   probe(): string {
+    if (TUI) return `screen:\n${this.screen().trimEnd()}`;
     const r = spawnSync(NVIM, ["--clean", "--headless", "--server", this.sock, "--remote-expr", "string(nvim_get_mode())"], {
       encoding: "utf8",
       timeout: 1500,
@@ -220,16 +264,30 @@ class Sandbox {
   }
 
   observe(): Snap {
+    let screen = "";
+    if (TUI) {
+      // At a prompt nvim answers nothing: report the prompt with the last state.
+      screen = this.screen();
+      if (PROMPT.test(screen)) return { ...this.last, prompt: screen.trimEnd() };
+    }
     const r = spawnSync(
       NVIM,
       ["--clean", "--headless", "--server", this.sock, "--remote-expr", `luaeval("loadfile('${OBSERVE}')(_A)", '${this.files}')`],
       { encoding: "utf8", timeout: CALL_MS },
     );
-    if (r.error) throw new Error(`observe did not finish in ${CALL_MS} ms (${r.error.message}); nvim: ${this.probe()}`);
+    if (r.error) {
+      // The prompt may have been drawn after the first look at the screen.
+      if (TUI && PROMPT.test((screen = this.screen()))) return { ...this.last, prompt: screen.trimEnd() };
+      throw new Error(`observe did not finish in ${CALL_MS} ms (${r.error.message}); nvim: ${this.probe()}`);
+    }
     const out = (r.stdout ?? "") + (r.stderr ?? "");
     const json = out.slice(out.indexOf("{"));
     try {
-      return JSON.parse(json) as Snap;
+      const snap = JSON.parse(json) as Snap;
+      snap.prompt = "";
+      snap.screenErrors = screen.split("\n").filter((l) => /^E\d+: /.test(l.trim()));
+      this.last = snap;
+      return snap;
     } catch {
       throw new Error(`observe failed (exit ${r.status}): ${out.slice(0, 400)}`);
     }
@@ -261,6 +319,7 @@ class Sandbox {
   }
 
   async stop(): Promise<void> {
+    if (TUI) spawnSync(TERMCTRL!, ["stop", this.session], { encoding: "utf8", timeout: CALL_MS });
     const proc = this.proc;
     if (proc && proc.exitCode === null) {
       const gone = new Promise((r) => proc.once("exit", r));
@@ -293,6 +352,7 @@ function argv(app: Sandbox, a: Act): string[] {
       return ["scratch", "see a.py:3\nand b.md:7", "-t", "outline", ...(a.vertical ? [] : ["--horizontal"])];
     case "user":
     case "focus":
+    case "prompt":
     case "key":
       throw new Error("a user action is not a vergil command");
     case "clear":
@@ -311,7 +371,7 @@ export const nvimHost = host<Sandbox, Act, Reply, Snap>({
   act(app, a) {
     const stdin =
       a.op === "tour" ? TOURS[a.tour]!.map((x) => JSON.stringify({ ...x, file: app.path(x.file) })).join("\n") : "";
-    const r = a.op === "user" ? app.user(a.cmd) : a.op === "focus" ? app.user(`call win_gotoid(${a.win})`) : a.op === "key" ? app.keys(a.keys) : app.vergil(argv(app, a), stdin);
+    const r = a.op === "user" ? app.user(a.cmd) : a.op === "focus" ? app.user(`call win_gotoid(${a.win})`) : a.op === "key" ? app.keys(a.keys) : a.op === "prompt" ? app.keys(':echo "a\\nb\\nc"<CR>') : app.vergil(argv(app, a), stdin);
     return { code: r.code, stderr: r.stderr, snap: app.observe() };
   },
   observe: (app) => app.observe(),
@@ -321,8 +381,19 @@ export const nvimHost = host<Sandbox, Act, Reply, Snap>({
 /** Lines past the end of the file are on purpose: agents pass stale line numbers. */
 const LINES = [1, 2, 17, 30, 40, 99];
 
-function choices(snap: Snap): Choice<Act>[] {
+function choices(snap: Snap, prompted: boolean): Choice<Act>[] {
+  if (prompted) {
+    // nvim waits at a prompt: the user presses Enter, or vergil is called and must fail fast.
+    return [
+      choice<Act>({ op: "key", keys: "<CR>" }, 3),
+      choice<Act>({ op: "clear" }),
+      choice<Act>({ op: "open", file: "a.py", line: 2 }),
+      choice<Act>({ op: "tour", tour: 0 }),
+      choice<Act>({ op: "message", text: 0, level: "info" }),
+    ];
+  }
   const out: Choice<Act>[] = [choice<Act>({ op: "clear" }, 2)];
+  if (TUI) out.push(choice<Act>({ op: "prompt" }, 3));
   const plain = snap.wins.filter((x) => !x.float).length;
   const room = plain < 5;
   for (const cmd of USER_CMDS) {
@@ -341,6 +412,9 @@ function choices(snap: Snap): Choice<Act>[] {
     // Outlines get more visits: their links are only reachable from there.
     if (!x.float && !x.current) out.push(choice<Act>({ op: "focus", win: x.win }, x.buftype === "nofile" ? 8 : 1));
   }
+  // The user walks the quickfix list by typing the command, so nvim prints
+  // its "(N of M): text" message.
+  for (let n = 1; n <= Math.min(snap.qf.size, 3); n++) out.push(choice<Act>({ op: "key", keys: `:cc ${n}<CR>` }, 4));
   snap.wins.forEach((x, idx) => {
     out.push(choice<Act>({ op: "openWin", file: FILE_NAMES[idx % 2]!, line: 9, idx, win: x.win }, 2));
   });
@@ -385,6 +459,8 @@ interface State {
   before: Snap | null;
   /** The open vergil float, if any, closes on the next key press. */
   transient: boolean;
+  /** The user put nvim at a hit-enter prompt and has not pressed Enter yet. */
+  prompted: boolean;
 }
 
 export default test<Act, State, { nvim: typeof nvimHost }>({
@@ -393,8 +469,8 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
   maxSteps: 12,
   bug: BUG,
   hosts: { nvim: nvimHost },
-  state: () => ({ before: null, transient: false }),
-  choices: (w) => choices(w.snapshots.nvim),
+  state: () => ({ before: null, transient: false, prompted: false }),
+  choices: (w) => choices(w.snapshots.nvim, w.state.prompted),
 
   act(w, a) {
     w.state.before = w.snapshots.nvim;
@@ -407,6 +483,27 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const before = w.state.before!;
     const after = reply.snap;
     const floats = (s: Snap) => s.wins.filter((x) => x.vfloat).length;
+    if (a.op === "prompt") {
+      assert(after.prompt !== "", "user-prompt-appears", "the echo left no hit-enter prompt");
+      w.state.prompted = true;
+      return;
+    }
+    if (w.state.prompted) {
+      if (a.op === "key") {
+        assert(after.prompt === "", "enter-dismisses-prompt", after.prompt);
+        w.state.prompted = false;
+        // The key went to the prompt; a transient float closes with it or stays.
+        w.state.transient = floats(after) > 0 && w.state.transient;
+        return;
+      }
+      // nvim answers no request at a prompt: vergil says so at once and changes nothing.
+      expect(reply.code, "busy-exits-1").toEqual(1);
+      assert(reply.stderr.includes("hit-enter prompt"), "busy-says-why", reply.stderr);
+      return;
+    }
+    // No vergil command and no modelled user action ends at a prompt.
+    assert(after.prompt === "", "no-hit-enter-prompt", `${JSON.stringify(a)} left nvim at a prompt:\n${after.prompt}`);
+    expect(after.screenErrors, "no-error-on-screen").toEqual([]);
     if (a.op === "user" || a.op === "focus") {
       assert(reply.code === 0, "user-command-runs", `${JSON.stringify(a)} failed: ${reply.stderr}`);
       return;
@@ -580,6 +677,7 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
     const snap = w.snapshots.nvim;
     expect(snap.errors, "no-nvim-error").toEqual([]);
     assert(!snap.blocking, "never-blocks", "nvim waits at a prompt");
+    assert(snap.prompt === "" || w.state.prompted, "no-hit-enter-prompt", `nvim waits at a prompt:\n${snap.prompt}`);
     assert(snap.wins.filter((x) => x.vfloat).length <= 1, "at-most-one-float", "two vergil floats are open");
   },
 });

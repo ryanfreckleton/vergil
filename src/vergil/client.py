@@ -40,6 +40,10 @@ class NvimNotFoundError(RuntimeError):
     """No running nvim instance was discoverable."""
 
 
+class NvimBusyError(RuntimeError):
+    """nvim waits for the user and cannot run a command now."""
+
+
 def find_socket(explicit: str | None = None) -> str:
     """Resolve an nvim socket path.
 
@@ -75,6 +79,16 @@ def connect(socket_path: str | None = None) -> "pynvim.Nvim":
     import pynvim
 
     nvim = pynvim.attach("socket", path=find_socket(socket_path))
+    # At a hit-enter or "-- More --" prompt nvim answers no request until
+    # the user presses a key, so every command would hang with no timeout.
+    # nvim_get_mode is one of the few calls that still answers there.
+    mode = nvim.request("nvim_get_mode")
+    if mode.get("blocking"):
+        nvim.close()
+        raise NvimBusyError(
+            f"nvim waits for input (mode {mode.get('mode')!r}), most likely at a "
+            "hit-enter prompt; press Enter in nvim, then retry"
+        )
     nvim.exec_lua(_runtime_lua())
     return nvim
 

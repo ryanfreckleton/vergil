@@ -415,9 +415,13 @@ end
 -- Shorten `msg` so it fits the command line in one row. A longer echo
 -- wraps and raises the hit-enter prompt, which blocks the user and every
 -- RPC call until they press Enter.
+--
+-- The room is v:echospace, not the screen width: the ruler and the showcmd
+-- column take part of the last row, and a message that reaches them raises
+-- the prompt too. (A full-width message did, on a default 80-column nvim.)
 function M.fit_message(msg)
   msg = msg:gsub('\n.*', '')
-  local max = vim.o.columns - 1
+  local max = math.max(vim.v.echospace, 1)
   if vim.fn.strdisplaywidth(msg) <= max then return msg end
   local n = math.max(max - 1, 0)
   local out = vim.fn.strcharpart(msg, 0, n)

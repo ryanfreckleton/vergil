@@ -524,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
         return HANDLERS[args.cmd](args)
     except (client.NvimNotFoundError, ValueError) as e:
         return _fail(str(e), 2)
+    except client.NvimBusyError as e:
+        return _fail(f"nvim: {e}", 1)
     except FileNotFoundError as e:
         return _fail(str(e), 2)
     except OSError as e:

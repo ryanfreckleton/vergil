@@ -242,4 +242,4 @@ def test_message_fits_one_row(nvim_sandbox, nv):
     msgs = nv.exec_lua("return vim.api.nvim_exec2('messages', {output=true}).output")
     line = msgs.strip().splitlines()[-1]
     assert line.endswith("…")
-    assert nv.eval(f"strdisplaywidth('{line}')") <= 29
+    assert nv.eval(f"strdisplaywidth('{line}')") <= nv.eval("v:echospace") < 30
