@@ -42,9 +42,16 @@ prompts, and a line past the end of the file clamps to the last line.
 
 ## Installation
 
+Vergil needs Python 3.11 or later. It is tested with Neovim 0.12.
+
 ```bash
-make install TOOL=vergil
+uv tool install git+https://github.com/ryanfreckleton/vergil
 ```
+
+From a checkout: `uv tool install .`
+
+To teach a coding agent the workflow, copy [SKILL.md](SKILL.md) into the
+agent's skills folder, for example `~/.claude/skills/vergil/SKILL.md`.
 
 ## Usage
 
@@ -201,3 +208,7 @@ Limits: the screen is read after each step, so an error that flashes and
 is redrawn within one step is only caught through `:messages`. `--ttl` is
 not in the model: the sandbox's virtual clock jumps ahead whenever nvim is
 idle.
+
+## License
+
+[ISC](LICENSE)
