@@ -74,6 +74,7 @@ return vim.json.encode({
   },
   errors = errors,
   curtab = api.nvim_tabpage_get_number(0),
+  splitkeep = vim.o.splitkeep,
   bufs = #vim.fn.getbufinfo({ buflisted = 1 }),
   mode = api.nvim_get_mode().mode,
   blocking = api.nvim_get_mode().blocking,

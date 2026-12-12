@@ -268,9 +268,12 @@ function M.jump_link()
     end
   end
   if target then
-    M.open({ win = target, file = abspath, line = lnum, col = 1 })
-    -- Focus follows the jump; `<C-w>p` returns to the outline.
+    -- Focus follows the jump; `<C-w>p` returns to the outline. Focus
+    -- first, then open. In the other order, with 'splitkeep' screen and a
+    -- large 'scrolloff', nvim "fixes" the cursor when it enters the window
+    -- and the jump lands some lines above the link's target.
     api.nvim_set_current_win(target)
+    M.open({ win = target, file = abspath, line = lnum, col = 1 })
     return
   end
   vim.cmd('noswapfile vsplit ' .. vim.fn.fnameescape(abspath))

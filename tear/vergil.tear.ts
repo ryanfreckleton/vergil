@@ -42,6 +42,12 @@ const DET = process.env.VERGIL_TEAR_NO_DET !== "1";
  */
 const TERMCTRL = process.env.VERGIL_TEAR_TERMCTRL;
 const TUI = TERMCTRL !== undefined && TERMCTRL !== "";
+/**
+ * VERGIL_TEAR_CONFIG=1 loads the user's own nvim config instead of `--clean`.
+ * A failure there may come from a plugin and not from vergil. ShaDa is off
+ * (`-i NONE`), so the trial's files do not enter the user's history.
+ */
+const CONFIG = process.env.VERGIL_TEAR_CONFIG === "1";
 const PROMPT = /Press ENTER|-- More --/;
 
 /** The planted bug: `vergil clear` only clears the current buffer's marks. */
@@ -140,6 +146,8 @@ export interface Snap {
   curtab: number;
   /** Count of listed buffers. */
   bufs: number;
+  /** The 'splitkeep' option. */
+  splitkeep: string;
   /** The screen, when nvim waits at a hit-enter prompt; else "". Screen mode only. */
   prompt: string;
   /** Screen lines that show an nvim error (E123: ...). Screen mode only. */
@@ -162,7 +170,7 @@ class Sandbox {
   /** The last snapshot read; reported again while a prompt blocks nvim. */
   private last: Snap = {
     wins: [], marks: [], qf: { size: 0, title: "", vergil: false, open: false }, errors: [],
-    mode: "n", blocking: false, curtab: 1, bufs: 1, prompt: "", screenErrors: [],
+    mode: "n", blocking: false, curtab: 1, bufs: 1, splitkeep: "cursor", prompt: "", screenErrors: [],
   };
 
   constructor(bug: string | undefined) {
@@ -210,6 +218,7 @@ class Sandbox {
     // 250), and nvim stops answering. The probe is no part of vergil.
     const nvim = [NVIM, "--clean", "--headless", "-n", "--cmd", "let g:loaded_python3_provider = 0", "--listen", this.sock];
     if (TUI) nvim.splice(nvim.indexOf("--headless"), 1);
+    if (CONFIG) nvim.splice(nvim.indexOf("--clean"), 1, "-i", "NONE");
     const [cmd, ...args] = DET ? [TEAR, "det", "exec", "--", ...nvim] : nvim;
     if (TUI) {
       const r = spawnSync(TERMCTRL!, ["start", this.session, "--cols", "80", "--rows", "24", "--cwd", this.files, "--", cmd!, ...args], {
@@ -564,7 +573,8 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
         expect(now.buf, "non-viewer-window-untouched").toEqual(old.buf);
       }
     }
-    const added = after.wins.filter((x) => !was.has(x.win));
+    // Floats are left out: a plugin (treesitter-context, say) may redraw its own at any time.
+    const added = after.wins.filter((x) => !x.float && !was.has(x.win));
     // The file is shown in the tab the user looks at.
     const shows = (x: Win, file: File, line: number) =>
       x.name === file && viewer(x) && x.tab === after.curtab && x.line === Math.min(line, FILES[file]);
@@ -595,7 +605,9 @@ export default test<Act, State, { nvim: typeof nvimHost }>({
           // its own cursor when :copen resizes it.
           if (!old || old.buftype === "quickfix") continue;
           expect(now.buf, "tour-moves-no-window").toEqual(old.buf);
-          if (old.buftype !== "terminal") expect(now.line, "tour-moves-no-cursor").toEqual(old.line);
+          // With 'splitkeep' screen or topline, nvim itself moves the cursor when the
+          // quickfix window opens: the user asked for still text over a still cursor.
+          if (old.buftype !== "terminal" && before.splitkeep === "cursor") expect(now.line, "tour-moves-no-cursor").toEqual(old.line);
         }
         expect(after.qf, "tour-stages-quickfix").toEqual({ size: stops.length, title: `tour ${a.tour}`, vergil: true, open: true });
         expect(sorted(after.marks), "tour-replaces-all-marks").toEqual(tourMarks(stops));

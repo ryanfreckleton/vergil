@@ -247,6 +247,18 @@ def test_jump_link_accepts_punctuation_and_column(nvim_sandbox, nv, sample_files
     assert nv.eval("[expand('%:p'), line('.')]") == [sample_files["md"], 1]
 
 
+def test_jump_link_lands_on_the_line_with_splitkeep_screen(nvim_sandbox, nv, sample_files):
+    """With splitkeep=screen and a large scrolloff, nvim moved the cursor
+    when the jump entered the file window. Found by the tear model with a
+    real config."""
+    nv.command("set splitkeep=screen scrolloff=8")
+    nv.command("split | terminal cat")
+    _outline(nvim_sandbox, nv, f"{sample_files['py']}:7")
+    nv.command("normal! gg0")
+    nv.command("lua vergil.jump_link()")
+    assert nv.eval("[expand('%:p'), line('.')]") == [sample_files["py"], 7]
+
+
 def test_jump_link_without_a_file_window_splits(nvim_sandbox, nv, sample_files):
     win = _outline(nvim_sandbox, nv, f"{sample_files['py']}:999")
     nv.command("only")
