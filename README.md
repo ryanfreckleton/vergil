@@ -200,9 +200,8 @@ VERGIL_TEAR_TERMCTRL=/path/to/termctrl bunx tear test vergil.tear.ts --runs 100
 ```
 
 `VERGIL_TEAR_CONFIG=1` loads your own nvim config instead of `--clean`
-(ShaDa off). Add `VERGIL_TEAR_NO_DET=1` then: plugins that start child
-processes (ALE, gitgutter) can stall nvim inside the tear 0.3.1 sandbox.
-A failure in this mode may come from a plugin and not from vergil.
+(ShaDa off). A failure in this mode may come from a plugin and not from
+vergil.
 
 Limits: the screen is read after each step, so an error that flashes and
 is redrawn within one step is only caught through `:messages`. `--ttl` is
